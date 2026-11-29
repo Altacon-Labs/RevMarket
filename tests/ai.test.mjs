@@ -394,7 +394,7 @@ test('create modal keeps manual submission available while aborting late AI work
   assert.match(modalSource,/data-ai-state=\{aiState\}/);
   assert.match(modalSource,/state=\{aiError\?\.code \|\| \(aiLoading \? 'busy' : null\)\}/);
   assert.match(modalSource,/Retry AI assistance/);
-  assert.match(modalSource,/disabled=\{busy \|\| previewMode\}/);
+  assert.match(modalSource,/disabled=\{busy \|\| previewMode \|\| !escrow\?\.label\}/);
 });
 
 test('AI assist returns 503 when not configured',async t=>{
