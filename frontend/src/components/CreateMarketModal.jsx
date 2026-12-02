@@ -1,13 +1,16 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 import {
+  aiAssistSourceForm,
   buildDraftReviewSummary,
   createDraft,
+  describeAiAssistError,
   ensureActivitySession,
   getDraft,
   isAiAssistResultStale,
   listDrafts,
   pinCollateralForDraft,
+  planAiAssistRevision,
   requestAiAssist,
   resolveCollateralIdentity,
   resolveModalCollateralConfig,
@@ -131,6 +134,17 @@ export function CollateralReviewSummary({
   );
 }
 
+export function AiAssistStatus({state, message, onRetry, retryDisabled = false}) {
+  if (!state || state === 'idle') return null;
+  const retryable = ['timeout', 'rate_limit', 'unavailable', 'error'].includes(state);
+  return (
+    <div className="form-note" role="status" data-ai-state={state} style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
+      <p style={{margin: 0, lineHeight: '18px'}}><PhosphorIcon name="info" size={14} /> {message}</p>
+      {retryable && <button type="button" className="button button-secondary" disabled={retryDisabled} onClick={onRetry} style={{marginTop: '8px'}}>Retry AI assistance</button>}
+    </div>
+  );
+}
+
 function FieldError({name, errors}) {
   const message = errors?.[name];
   return message
@@ -209,6 +223,7 @@ export default function CreateMarketModal({
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState(null);
+  const [aiError, setAiError] = useState(null);
   const [savedDraft, setSavedDraft] = useState(() => config.initialDraft?.id
     ? {
         draftId: config.initialDraft.id,
@@ -216,20 +231,67 @@ export default function CreateMarketModal({
         revisionNumber: config.initialDraft.revisionNumber || 1,
         contentHash: config.initialDraft.contentHash,
         status: config.initialDraft.status || 'draft',
+        form: aiAssistSourceForm({
+          question: config.initialDraft.question,
+          category: config.initialDraft.category,
+          collateral: config.initialDraft.collateral ?? config.initialCollateral,
+        }),
       }
     : null);
   const [revisionConflict, setRevisionConflict] = useState(null);
+  const aiRequestRef = useRef(null);
   const activeWallet = useRef(address);
   const operation = useRef(0);
+  const draftKey = config.initialDraft
+    ? `${config.initialDraft.id ?? config.initialDraft.draftId}:${config.initialDraft.revisionId}:${config.initialDraft.contentHash || ''}`
+    : 'new';
+  const draftKeyRef = useRef(draftKey);
+
+  function cancelAiRequest() {
+    if (!aiRequestRef.current) return;
+    aiRequestRef.current.controller.abort();
+    aiRequestRef.current = null;
+  }
+
+  useEffect(() => {
+    if (draftKeyRef.current === draftKey) return;
+    draftKeyRef.current = draftKey;
+    operation.current++;
+    cancelAiRequest();
+    const initialCollateral = config.initialDraft?.collateral ?? config.initialCollateral;
+    setQuestion(config.initialDraft?.question || '');
+    setCategory(config.initialDraft?.category || 'Crypto');
+    setSelectedCollateral(initialCollateral);
+    setSavedRevision(config.initialDraft || null);
+    setSavedDraft(config.initialDraft ? {
+      ...config.initialDraft,
+      draftId: config.initialDraft.id ?? config.initialDraft.draftId,
+      status: config.initialDraft.status || 'draft',
+      form: aiAssistSourceForm({
+        question: config.initialDraft.question,
+        category: config.initialDraft.category,
+        collateral: initialCollateral,
+      }),
+    } : null);
+    setAiLoading(false);
+    setAiSuggestions(null);
+    setAiError(null);
+    setError('');
+    setRevisionConflict(null);
+  }, [draftKey]);
+
+  useEffect(() => () => cancelAiRequest(), []);
 
   useLayoutEffect(() => {
     if (activeWallet.current === address) return;
     activeWallet.current = address;
     operation.current++;
+    cancelAiRequest();
     setAiLoading(false);
     setSavedDraft(null);
     setSavedRevision(null);
     setAiSuggestions(null);
+    setAiError(null);
     setRevisionConflict(null);
     setError('Wallet changed. Your form inputs are preserved; review them before continuing with the current wallet.');
   }, [address]);
@@ -237,10 +299,12 @@ export default function CreateMarketModal({
   useEffect(() => {
     const clearDraftSession = event => {
       operation.current++;
+      cancelAiRequest();
       setAiLoading(false);
       setSavedDraft(null);
       setSavedRevision(null);
       setAiSuggestions(null);
+      setAiError(null);
       setRevisionConflict(null);
       setError(event.detail?.reason === 'logout'
         ? 'Backend session signed out. Your form inputs are preserved.'
@@ -255,6 +319,7 @@ export default function CreateMarketModal({
     savedDraft,
     {question: question.trim(), category: kind, collateral: selectedCollateral},
   );
+  const aiState = aiError?.code || (aiLoading ? 'busy' : aiSuggestionsStale ? 'stale' : aiSuggestions ? 'ready' : 'idle');
 
   const resolvedCollateral = resolveCollateralIdentity(selectedCollateral, {
     fixtureMode,
@@ -298,6 +363,7 @@ export default function CreateMarketModal({
       return;
     }
     setError('');
+    setAiError(null);
     setAiSuggestions(null);
     let pinnedCollateral;
     try {
@@ -310,6 +376,8 @@ export default function CreateMarketModal({
       setError(collateralErr.message);
       return;
     }
+    const request = {controller: new AbortController()};
+    aiRequestRef.current = request;
     setAiLoading(true);
     const generation = ++operation.current;
     const isCurrentAction = () => generation === operation.current && isWalletCurrent();
@@ -319,41 +387,42 @@ export default function CreateMarketModal({
         if (isCurrentAction()) setError('Backend wallet session established. Review your draft, then select “Improve with AI” again to continue.');
         return;
       }
-      const closesAt = Math.floor(Date.now() / 1000) + 86400 * 7;
-      const draftData = {
-        question: question.trim(),
-        category: kind,
-        tradingClose: closesAt,
-        collateral: pinnedCollateral,
-      };
-      const sourceForm = {
-        question: draftData.question,
-        category: draftData.category,
-        collateral: draftData.collateral,
-      };
-      const collateralOptions = {
-        fixtureMode,
-        allowlist: collateralAllowlist,
-        catalog,
-      };
+      if (!isCurrentAction()) return;
+      const sourceForm = aiAssistSourceForm({question, category: kind, collateral: pinnedCollateral});
+      const plan = planAiAssistRevision({savedDraft, sourceForm, overwriteRevisionId});
       let next;
-      if (!savedDraft) {
-        const draft = await createDraft({...draftData, origin: 'manual'}, collateralOptions);
-        if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
-        next = {draftId: draft.id, revisionId: draft.revisionId, revisionNumber: 1, contentHash: draft.contentHash};
+      if (plan.reuse) {
+        next = {...savedDraft, status: savedDraft.status || 'draft'};
       } else {
-        // Edit the same draft, based on the revision this modal last saved (or, after an explicit
-        // overwrite choice, on the newer revision reported by the conflict response).
-        const saved = await updateDraft(savedDraft.draftId, draftData, {
-          ...collateralOptions,
-          expectedRevisionId: overwriteRevisionId ?? savedDraft.revisionId,
-        });
-        if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
-        next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
+        const closesAt = Math.floor(Date.now() / 1000) + 86400 * 7;
+        const draftData = {
+          question: sourceForm.question,
+          category: kind,
+          tradingClose: closesAt,
+          collateral: pinnedCollateral,
+        };
+        const collateralOptions = {
+          fixtureMode,
+          allowlist: collateralAllowlist,
+          catalog,
+        };
+        if (!savedDraft && overwriteRevisionId === undefined) {
+          const draft = await createDraft({...draftData, origin: 'manual'}, collateralOptions);
+          if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
+          next = {draftId: draft.id, revisionId: draft.revisionId, revisionNumber: 1, contentHash: draft.contentHash};
+        } else {
+          const saved = await updateDraft(plan.draftId ?? savedDraft.draftId, draftData, {
+            ...collateralOptions,
+            expectedRevisionId: plan.expectedRevisionId,
+          });
+          if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
+          next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
+        }
       }
+      if (aiRequestRef.current !== request || request.controller.signal.aborted || !isCurrentAction()) return;
       rememberDraftId(next.draftId);
       setSelectedDraftId(String(next.draftId));
-      setSavedDraft({...next, status: 'draft'});
+      setSavedDraft({...next, status: next.status || 'draft', form: sourceForm});
       setFieldErrors({});
       setRevisionConflict(null);
       setSelectedCollateral(pinnedCollateral);
@@ -362,12 +431,12 @@ export default function CreateMarketModal({
         revisionId: next.revisionId,
         revisionNumber: next.revisionNumber,
         contentHash: next.contentHash,
-        question: question.trim(),
+        question: sourceForm.question,
         category: kind,
         collateral: pinnedCollateral,
       });
-      const res = await requestAiAssist(next.draftId, next.revisionId);
-      if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
+      const res = await requestAiAssist(next.draftId, next.revisionId, {signal: request.controller.signal});
+      if (aiRequestRef.current !== request || request.controller.signal.aborted || !isCurrentAction()) return;
       setAiSuggestions({
         ...res,
         expectedDraftId: next.draftId,
@@ -375,15 +444,20 @@ export default function CreateMarketModal({
         sourceForm,
       });
     } catch (err) {
-      if (!isCurrentAction()) return;
+      if (request.controller.signal.aborted || aiRequestRef.current !== request || !isCurrentAction()) return;
       // A stale edit keeps the typed text untouched and waits for an explicit choice; nothing retries automatically.
       if (err.status === 409 && err.body?.code === 'revision_conflict') {
         setRevisionConflict({currentRevisionId: err.body.currentRevisionId, currentRevisionNumber: err.body.currentRevisionNumber});
       } else {
-        setError(err.message || 'AI assistance request failed');
+        const feedback = describeAiAssistError(err);
+        if (feedback) setAiError(feedback);
+        else setError(err.message || 'AI assistance request failed');
       }
     } finally {
-      if (isCurrentAction()) setAiLoading(false);
+      if (aiRequestRef.current === request) {
+        aiRequestRef.current = null;
+        setAiLoading(false);
+      }
     }
   }
 
@@ -428,6 +502,11 @@ export default function CreateMarketModal({
 
   async function openSavedDraft(draftId) {
     if (!draftId) return;
+    operation.current++;
+    cancelAiRequest();
+    setAiLoading(false);
+    setAiSuggestions(null);
+    setAiError(null);
     setDraftBusy(true);
     setError('');
     rememberDraftId(draftId);
@@ -448,6 +527,11 @@ export default function CreateMarketModal({
         revisionNumber: revision.revisionNumber,
         contentHash: revision.contentHash,
         status: result.draft.status,
+        form: aiAssistSourceForm({
+          question: restored.question,
+          category: restored.category || 'Crypto',
+          collateral: revision.collateral || selectedCollateral,
+        }),
       });
       setFieldErrors({});
       setRevisionConflict(null);
@@ -473,6 +557,7 @@ export default function CreateMarketModal({
     try {
       const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
       const payload = {...draftPayload, category, question: question.trim()};
+      const sourceForm = aiAssistSourceForm({question: question.trim(), category, collateral: selectedCollateral});
       let next;
       if (!savedDraft) {
         const created = await createDraft(payload, collateralOptions);
@@ -482,6 +567,7 @@ export default function CreateMarketModal({
           revisionNumber: created.revisionNumber || 1,
           contentHash: created.contentHash,
           status: 'draft',
+          form: sourceForm,
         };
       } else {
         const updated = await updateDraft(savedDraft.draftId, payload, {
@@ -494,6 +580,7 @@ export default function CreateMarketModal({
           revisionNumber: updated.revisionNumber,
           contentHash: updated.contentHash,
           status: updated.status || 'draft',
+          form: sourceForm,
         };
       }
       const fresh = await getDraft(next.draftId).catch(() => null);
@@ -596,7 +683,7 @@ export default function CreateMarketModal({
   }
 
   return <div className="dialog-backdrop" onMouseDown={event => {if (event.target === event.currentTarget) onClose();}}>
-    <section className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title">
+    <section className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
       <div className="dialog-heading">
         <div>
           <p className="eyebrow">
@@ -687,7 +774,7 @@ export default function CreateMarketModal({
           <label>Question
             <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
               <input name="question" value={question} onChange={e => {setQuestion(e.target.value); setFieldErrors(previous => ({...previous, question: undefined}));}} required maxLength="512" aria-invalid={Boolean(fieldErrors.question)} aria-describedby={fieldErrors.question ? 'question-error' : undefined} placeholder="Use a precise, verifiable yes/no question" style={{flex: 1}} />
-              <button type="button" className="button button-secondary" disabled={aiLoading || busy || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
+              <button type="button" className="button button-secondary" aria-busy={aiLoading} disabled={aiLoading || busy || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
                 {aiLoading ? 'Analyzing…' : 'Improve with AI'}
               </button>
             </div>
@@ -697,6 +784,12 @@ export default function CreateMarketModal({
             <p><PhosphorIcon name="info" size={14} /> This draft was changed in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is still here; nothing was overwritten.</p>
             <button type="button" className="button button-secondary" disabled={aiLoading || busy || !address} onClick={() => handleAiAssist(revisionConflict.currentRevisionId)}>Save my version as a new revision</button>
           </div>}
+          <AiAssistStatus
+            state={aiError?.code || (aiLoading ? 'busy' : null)}
+            message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
+            onRetry={() => handleAiAssist()}
+            retryDisabled={aiLoading || busy}
+          />
           {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
             <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
             {aiSuggestionsStale && <p className="form-error">
