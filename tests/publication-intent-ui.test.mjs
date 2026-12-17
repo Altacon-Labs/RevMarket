@@ -123,7 +123,9 @@ async function setupApprovedDraft(t, {expiry = 5000} = {}) {
   assert.equal(created.status, 201);
   const draftId = created.body.id;
   const revisionId = created.body.revisionId;
-  const canonicalRulesDigest = created.body.contentHash;
+  const detail = await f.call(`/drafts/${draftId}`, {cookie: cc});
+  assert.equal(detail.status, 200);
+  const canonicalRulesDigest = detail.body.revisions[0].rulesDigest;
 
   assert.equal((await f.call(`/drafts/${draftId}/submit`, {method: 'POST', cookie: cc, body: {}})).status, 200);
   const approval = await f.call(`/drafts/${draftId}/review`, {

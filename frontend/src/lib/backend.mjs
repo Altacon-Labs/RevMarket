@@ -616,7 +616,9 @@ export async function signInActivity(address, isCurrent = () => true) {
   const fixtureWallet = import.meta.env?.VITE_E2E_TEST_MODE === 'true'
     ? window.__REVMARKET_E2E__?.wallet
     : null;
-  const signMessage = fixtureWallet?.signMessage || freighter.signMessage || freighter.default?.signMessage;
+  const signMessage = fixtureWallet?.signMessage
+    ? (...args) => fixtureWallet.signMessage(...args)
+    : (freighter.signMessage || freighter.default?.signMessage);
   await checkWallet(address);
   assertCurrent();
   const challenge = await api('/auth/challenge', {method: 'POST', body: {wallet: address}});
@@ -826,14 +828,6 @@ export function isAiAssistResultStale(result, currentDraft, currentForm) {
     currentForm.category !== sourceForm.category ||
     currentForm.collateral !== sourceForm.collateral
   );
-}
-
-export async function listDrafts({signal} = {}) {
-  const result = await api('/drafts', {signal});
-  if (!result || !Array.isArray(result.drafts)) {
-    throw new Error('Draft list returned an invalid response.');
-  }
-  return result.drafts;
 }
 
 export async function createDraft(draftData = {}, options = {}) {
