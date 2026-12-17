@@ -7,6 +7,7 @@ import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
 import {createdMarketId, describeEscrow, prepareLegacyCreate, withLegacyArtwork} from './lib/legacy-create.mjs';
+import {isTourSeen} from './lib/tour-data.mjs';
 import {MOCK_MARKETS} from './lib/mock-data.mjs';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
@@ -14,6 +15,7 @@ import StatsBar from './components/StatsBar.jsx';
 import PositionTable from './components/PositionTable.jsx';
 import MarketGrid from './components/MarketGrid.jsx';
 import CreateMarketModal from './components/CreateMarketModal.jsx';
+import TourModal from './components/TourModal.jsx';
 import MarketDetailPage from './components/MarketDetailPage.jsx';
 import ProfilePage from './components/ProfilePage.jsx';
 import SettingsPage from './components/SettingsPage.jsx';
@@ -70,6 +72,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const autoConnectAttempted = useRef(false);
   const [activitySession, setActivitySession] = useState(null);
   const [positionCoverage, setPositionCoverage] = useState({complete: true, hasGaps: false, extraCount: 0});
+  const [tourOpen, setTourOpen] = useState(() => !isTourSeen());
 
   useEffect(() => {
     let active = true;
@@ -342,7 +345,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   return <div className="app-shell">
     <Header address={address} busy={busy} previewMode={previewMode} search={search} onSearch={setSearch} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(value => !value)} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onLogin={onLogin} onLogout={logoutApp} authenticated={authenticated} authEnabled={privyEnabled && ready} onActivity={() => navigate('activity')} onCreate={() => setShowCreate(true)} notifications={notifications} onNavigate={navigate} />
     <div className={`workspace${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
-      <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} />
+      <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} onTour={() => setTourOpen(true)} />
       <main className="main-content">
         {authenticated && !address && !promptDismissed && (
           <div className="wallet-prompt-banner" role="region" aria-label="Connect wallet notice">
@@ -386,5 +389,6 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       </main>
     </div>
     {showCreate && <CreateMarketModal address={address} isWalletCurrent={() => currentAddress.current === address} busy={busy} previewMode={previewMode} escrow={escrow} onClose={() => setShowCreate(false)} onCreate={(data, onError) => runAction(() => createMarket(data), onError)} />}
+    <TourModal open={tourOpen} onClose={() => setTourOpen(false)} />
   </div>;
 }
