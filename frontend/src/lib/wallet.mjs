@@ -23,7 +23,8 @@ export async function checkWallet(expectedAddress) {
 export async function connect() {
   const fixture = e2eWallet();
   const result = fixture ? await fixture.requestAccess() : await requestAccess();
-  if (result.error || !result.address) throw new Error('Freighter connection was declined or the extension is unavailable');
+  if (result.error) throw new Error(`Freighter connection failed: ${result.error}`);
+  if (!result.address) throw new Error('Freighter did not return an account address.');
   await checkWallet(result.address);
   return result.address;
 }

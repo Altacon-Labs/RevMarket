@@ -25,9 +25,9 @@ const identities = new Map([
 ]);
 const children = [];
 
-function start(command, args, env) {
+function start(command, args, env, cwd = process.cwd()) {
   const child = spawn(command, args, {
-    cwd: process.cwd(),
+    cwd,
     env: {...process.env, ...env},
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -104,17 +104,21 @@ const backend = start(process.execPath, ['--experimental-sqlite', 'backend/serve
   CONTRACT_ID: contractId,
   INDEXER_STALE_AFTER_SECONDS: '120',
 });
-const frontend = start('npm', ['run', 'dev', '--workspace', 'frontend', '--', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
+const frontend = start(process.execPath, [join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js'), '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
   VITE_E2E_TEST_MODE: 'true',
   VITE_CONTRACT_ID: contractId,
-});
+  VITE_READ_ACCOUNT: admin.publicKey(),
+}, join(process.cwd(), 'frontend'));
 
 let browser;
 try {
   await waitFor('http://127.0.0.1:3001/api/health', backend);
   await waitFor(origin, frontend);
 
-  browser = await chromium.launch({headless: true});
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
@@ -161,22 +165,34 @@ try {
       wallet: {
         address: initialWallet,
         connected: false,
+        extensionAvailable: true,
+        rejectNextConnection: false,
         rejectNextSign: false,
+        networkPassphrase: 'Test SDF Network ; September 2015',
+        calls: {requestAccess: 0, signMessage: 0, signTransaction: 0},
         pendingSignatures: {},
         async requestAccess() {
+          this.calls.requestAccess++;
+          if (!this.extensionAvailable) return {error: 'Freighter extension is not available'};
+          if (this.rejectNextConnection) {
+            this.rejectNextConnection = false;
+            return {error: 'User declined the Freighter connection request'};
+          }
           this.connected = true;
           return {address: this.address};
         },
         async getAddress() { return {address: this.address}; },
-        async getNetworkDetails() { return {networkPassphrase: 'Test SDF Network ; September 2015'}; },
+        async getNetworkDetails() { return {networkPassphrase: this.networkPassphrase}; },
         async isConnected() { return this.connected; },
         async isAllowed() { return this.connected; },
         async signMessage() {
+          this.calls.signMessage++;
           const signedMessage = this.pendingSignatures[this.address];
           if (!signedMessage) return {error: 'No deterministic signature was prepared'};
           return {signedMessage, signerAddress: this.address};
         },
         async signTransaction(xdr) {
+          this.calls.signTransaction++;
           if (this.rejectNextSign) {
             this.rejectNextSign = false;
             throw new Error('Wallet signature declined');
@@ -184,6 +200,7 @@ try {
           return {signedTxXdr: xdr, signerAddress: this.address};
         },
       },
+      appLoginRequests: 0,
       client: {
         async read(source, method, args = []) {
           if (method === 'count') return markets.size;
@@ -253,6 +270,67 @@ try {
     }, {address: challenge.wallet, signature});
     await route.fulfill({response, body: JSON.stringify(challenge)});
   });
+
+  // First-time users can browse publicly without app login, wallet access, or signatures.
+  await page.goto(`${origin}/markets`);
+  await page.getByRole('heading', {name: 'Prediction markets'}).waitFor();
+  const publicMarket = page.locator('.market-card').filter({hasText: 'Will browser fixture market settle YES?'});
+  await publicMarket.waitFor();
+  await publicMarket.click();
+  await page.getByRole('heading', {name: 'Will browser fixture market settle YES?'}).waitFor();
+  await page.getByRole('button', {name: 'Sign in', exact: true}).waitFor();
+  const browsingActivity = await page.evaluate(() => ({
+    appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
+    ...window.__REVMARKET_E2E__.wallet.calls,
+  }));
+  if (
+    browsingActivity.appLoginRequests !== 0 ||
+    browsingActivity.requestAccess !== 0 ||
+    browsingActivity.signMessage !== 0 ||
+    browsingActivity.signTransaction !== 0
+  ) {
+    throw new Error(`Public browsing unexpectedly invoked login, wallet access, or signing: ${JSON.stringify(browsingActivity)}`);
+  }
+
+  const connectButton = page.getByRole('button', {name: 'Connect Freighter Stellar wallet'});
+  await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.extensionAvailable = false; });
+  await connectButton.click();
+  await page.locator('.status-message').getByText(/Freighter extension is not available/).waitFor();
+
+  await page.evaluate(() => {
+    window.__REVMARKET_E2E__.wallet.extensionAvailable = true;
+    window.__REVMARKET_E2E__.wallet.rejectNextConnection = true;
+  });
+  await connectButton.click();
+  await page.locator('.status-message').getByText(/User declined the Freighter connection request/).waitFor();
+
+  await page.evaluate(() => {
+    window.__REVMARKET_E2E__.wallet.networkPassphrase = 'Public Global Stellar Network ; September 2015';
+  });
+  await connectButton.click();
+  await page.locator('.status-message').getByText('Switch Freighter to Stellar Testnet').waitFor();
+
+  await page.evaluate(() => {
+    window.__REVMARKET_E2E__.wallet.networkPassphrase = 'Test SDF Network ; September 2015';
+  });
+  await connectButton.click();
+  await page.getByText('Wallet connected to Stellar Testnet.').waitFor();
+  const connectedWithoutLogin = await page.evaluate(() => ({
+    appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
+    address: window.__REVMARKET_E2E__.wallet.address,
+    ...window.__REVMARKET_E2E__.wallet.calls,
+  }));
+  if (
+    connectedWithoutLogin.appLoginRequests !== 0 ||
+    !connectedWithoutLogin.address ||
+    connectedWithoutLogin.signMessage !== 0 ||
+    connectedWithoutLogin.signTransaction !== 0
+  ) {
+    throw new Error(`Freighter connection triggered unexpected login/signing or returned no account: ${JSON.stringify(connectedWithoutLogin)}`);
+  }
+
+  // Start the existing session and market-lifecycle scenarios with a fresh anonymous page fixture.
+  await page.reload();
 
   // Settings: connect a deterministic Testnet wallet, establish a session and manage a reviewer.
   await page.goto(`${origin}/settings`);
@@ -329,6 +407,13 @@ try {
   await firstCard.getByRole('button', {name: 'YES'}).click();
   await page.getByRole('button', {name: 'Confirm position'}).click();
   await page.getByText(/Confirmed: fixture-predict-1/).waitFor();
+  const anonymousTrade = await page.evaluate(() => ({
+    appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
+    transactionSignatures: window.__REVMARKET_E2E__.wallet.calls.signTransaction,
+  }));
+  if (anonymousTrade.appLoginRequests !== 0 || anonymousTrade.transactionSignatures !== 1) {
+    throw new Error(`Confirmed fixture trade did not stay wallet-only: ${JSON.stringify(anonymousTrade)}`);
+  }
 
   await page.evaluate(() => window.__REVMARKET_E2E__.advanceClose(1));
   await page.getByRole('button', {name: 'My positions'}).click();
@@ -418,7 +503,7 @@ try {
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.locator('.form-error').waitFor();
 
-  console.log('Browser fixture scenarios passed: Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
+  console.log('Browser fixture scenarios passed: anonymous public browse and Freighter success/denial/missing-extension/wrong-network outcomes; Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
 } finally {
   if (browser) await browser.close();
   for (const child of children.reverse()) {
