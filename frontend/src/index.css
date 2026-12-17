@@ -4291,3 +4291,126 @@ a {
   background: var(--red-soft);
   color: var(--text);
 }
+
+.wallet-dot.is-warning {
+  background: #f5a623;
+  box-shadow: 0 0 12px rgba(245, 166, 35, 0.45);
+}
+
+.settings-state.is-warning {
+  border-color: rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.12);
+  color: #ffd180;
+}
+
+.wallet-network-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.14);
+  color: #ffd180;
+}
+
+.network-guidance-banner {
+  display: grid;
+  gap: 12px;
+  padding: 16px 20px;
+  margin-bottom: 20px;
+  border-radius: 12px;
+  border: 1px solid rgba(245, 166, 35, 0.4);
+  background: rgba(245, 166, 35, 0.08);
+}
+
+.network-guidance-banner.is-compact {
+  padding: 12px 14px;
+  margin-bottom: 12px;
+  gap: 8px;
+}
+
+.network-guidance-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.network-guidance-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.network-guidance-title strong {
+  color: #fff;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.network-guidance-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: rgba(245, 166, 35, 0.16);
+  color: #ffd180;
+  flex-shrink: 0;
+}
+
+.network-guidance-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.network-guidance-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--line);
+}
+
+.network-guidance-facts > div {
+  display: grid;
+  gap: 2px;
+}
+
+.network-guidance-facts dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.network-guidance-facts dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.network-guidance-summary {
+  margin: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.network-guidance-steps {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+  display: grid;
+  gap: 2px;
+}
+
