@@ -21,7 +21,9 @@ export default function BackendPanel({address, lastAction, authenticated, authEn
   } else if (!address) {
     emptyState = {icon: 'wallet', title: 'Connect a Stellar wallet', description: 'Connect Freighter to create a wallet-scoped activity profile.', action: {label: 'Connect Freighter', disabled: busy, onClick: onConnect}};
   } else if (!state.profile) {
-    emptyState = {icon: 'user', title: 'Activity profile not set up', description: 'Create an optional off-chain profile to review actions reported by this app.', action: {label: 'Enable activity profile', disabled: busy, onClick: signIn}};
+    emptyState = state.sessionExpired
+      ? {icon: 'user', title: 'Backend session expired', description: 'Your wallet is still connected. Sign in to restore your optional activity session. Previous actions will not be retried.', action: {label: 'Sign in again', disabled: busy, onClick: signIn}}
+      : {icon: 'user', title: 'Activity profile not set up', description: 'Create an optional off-chain profile to review actions reported by this app.', action: {label: 'Enable activity profile', disabled: busy, onClick: signIn}};
   } else if (state.items.length === 0) {
     emptyState = {icon: 'pulse', title: 'No reported actions yet', description: 'Market actions reported by this app will appear here.', action: {label: 'Refresh', disabled: busy, onClick: load}};
   }
