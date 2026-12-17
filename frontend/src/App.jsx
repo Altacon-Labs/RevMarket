@@ -1,12 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import {Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
-import {createClient, normalizeMarket, sc} from '../../shared/stellar.mjs';
-import {formatAmount, parseAmount} from '../../shared/amount.mjs';
+import {createClient, Networks, normalizeMarket, sc} from '../../shared/stellar.mjs';
+import {formatAmount} from '../../shared/amount.mjs';
 import {connect, checkWallet, signer, getExistingAddress} from './lib/wallet.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
 import {createdMarketId, describeEscrow, prepareLegacyCreate, withLegacyArtwork} from './lib/legacy-create.mjs';
+import {attachFeeEstimate, buildInvocation, buildTransactionIntent, validateTransactionIntent} from './lib/transaction-intent.mjs';
 import {MOCK_MARKETS} from './lib/mock-data.mjs';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
@@ -22,6 +23,7 @@ import InfoPage from './components/InfoPage.jsx';
 import NotFoundPage from './components/NotFoundPage.jsx';
 import ActivityPage from './components/ActivityPage.jsx';
 import PublicationIntentPage from './components/PublicationIntentPage.jsx';
+import TransactionPreviewDialog from './components/TransactionPreviewDialog.jsx';
 
 const env = import.meta.env;
 const statuses = ['Open', 'Resolution requested', 'Settled', 'Refundable'];
@@ -35,6 +37,19 @@ try {
   client = null;
 }
 const previewMode = !client;
+const networkConfig = {
+  networkPassphrase: Networks.TESTNET,
+  contractId: env.VITE_CONTRACT_ID || '',
+  rpcUrl: env.VITE_RPC_URL || 'https://soroban-testnet.stellar.org',
+};
+
+function liveRequestFor(request) {
+  if (!request) return request;
+  const live = typeof request.getLiveRequest === 'function' ? request.getLiveRequest() || {} : {};
+  const next = {...request, ...live};
+  delete next.getLiveRequest;
+  return next;
+}
 
 function isClaimable(market, position, now) {
   if (!position || position.claimed) return false;
@@ -57,10 +72,12 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const [activeFilter, setActiveFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [lastAction, setLastAction] = useState('');
+  const [transactionPreview, setTransactionPreview] = useState(null);
   const [now, setNow] = useState(Math.floor(Date.now() / 1000));
   const location = useLocation();
   const routerNavigate = useNavigate();
   const actionLock = useRef(false);
+  const previewSeq = useRef(0);
   const source = address || env.VITE_READ_ACCOUNT;
   const currentSource = useRef(source);
   currentSource.current = source;
@@ -203,6 +220,159 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     return result;
   }
 
+  function currentActionContext(request) {
+    const live = liveRequestFor(request);
+    const marketId = Number(live?.marketId);
+    return {
+      source: address,
+      now,
+      network: networkConfig,
+      market: live?.market ?? markets.find(item => Number(item.id) === marketId) ?? null,
+      position: Object.prototype.hasOwnProperty.call(live || {}, 'position')
+        ? live.position
+        : Object.prototype.hasOwnProperty.call(positions, marketId)
+          ? positions[marketId] ?? null
+          : null,
+    };
+  }
+
+  function invalidateTransactionPreview(code, message) {
+    setTransactionPreview(previous => previous ? {...previous, status: 'invalid', invalidReason: {code, message}, error: message} : previous);
+  }
+
+  async function openTransactionPreview(request) {
+    if (actionLock.current) return;
+    if (!client) {
+      setMessage('On-chain actions are unavailable in preview mode.');
+      return;
+    }
+    if (!address) {
+      setMessage('Connect Freighter first');
+      return;
+    }
+    const liveRequest = liveRequestFor(request);
+    let intent;
+    try {
+      intent = buildTransactionIntent(liveRequest, currentActionContext(liveRequest));
+    } catch (error) {
+      setMessage(error.message || 'This transaction cannot be prepared.');
+      return;
+    }
+    const previewId = ++previewSeq.current;
+    actionLock.current = true;
+    setBusy(true);
+    setMessage('');
+    setTransactionPreview({id: previewId, status: 'preparing', request, intent, prepared: null, error: '', invalidReason: null});
+    try {
+      await checkWallet(address);
+      if (previewSeq.current !== previewId) return;
+      const invocation = buildInvocation(intent);
+      const prepared = await client.previewTransaction(address, invocation.method, invocation.args);
+      if (previewSeq.current !== previewId) return;
+      const withFee = attachFeeEstimate(intent, prepared);
+      setTransactionPreview(previous => previous && previous.id === previewId ? {...previous, status: 'ready', intent: withFee, prepared} : previous);
+    } catch (error) {
+      if (previewSeq.current === previewId) {
+        setTransactionPreview(previous => previous && previous.id === previewId ? {...previous, status: 'error', error: error.message || 'Could not prepare the transaction preview.'} : previous);
+      }
+    } finally {
+      actionLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  function closeTransactionPreview() {
+    previewSeq.current += 1;
+    setTransactionPreview(null);
+  }
+
+  function confirmTransactionPreview() {
+    const active = transactionPreview;
+    if (!active || active.status !== 'ready') {
+      setMessage('No prepared transaction is ready to confirm.');
+      return;
+    }
+    runAction(async () => {
+      if (previewSeq.current !== active.id) throw new Error('This preview is no longer current. Close it and start again.');
+      if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
+      if (!address) throw new Error('Connect Freighter first');
+      try {
+        await checkWallet(address);
+      } catch (error) {
+        const message = `${error.message || 'The wallet account or network changed.'} Close this preview and confirm a new transaction.`;
+        invalidateTransactionPreview('wallet_changed', message);
+        throw new Error(message);
+      }
+      if (previewSeq.current !== active.id) throw new Error('This preview was closed before confirmation.');
+      const liveRequest = liveRequestFor(active.request);
+      const validation = validateTransactionIntent(active.intent, {request: liveRequest, context: currentActionContext(liveRequest)});
+      if (!validation.valid) {
+        invalidateTransactionPreview(validation.code, validation.message);
+        throw new Error(validation.message);
+      }
+      setTransactionPreview(previous => previous && previous.id === active.id ? {...previous, error: ''} : previous);
+      setMessage('Review the transaction in Freighter; awaiting confirmation…');
+      let signedXdr;
+      try {
+        signedXdr = await client.signPreview(active.prepared, signer(address));
+      } catch (error) {
+        const message = error.message || 'Transaction signature declined';
+        if (/Wallet account changed|Switch Freighter to Stellar Testnet|signer changed|does not match the confirmed preview/i.test(message)) {
+          const invalidMessage = `${message} Close this preview and confirm a new transaction.`;
+          invalidateTransactionPreview('wallet_changed', invalidMessage);
+          throw new Error(invalidMessage);
+        }
+        setTransactionPreview(previous => previous && previous.id === active.id ? {...previous, error: message} : previous);
+        throw error;
+      }
+      let result;
+      try {
+        result = await client.writePrepared(signedXdr, active.prepared.hash);
+      } catch (error) {
+        const message = error.message || 'Transaction submission failed.';
+        setTransactionPreview(previous => previous && previous.id === active.id ? {...previous, status: 'error', error: message} : previous);
+        throw error;
+      }
+      setMessage(`Confirmed: ${result.hash}`);
+      try {
+        await reportActivity(address, active.intent.method, result.hash);
+      } catch {
+        setMessage(`Confirmed: ${result.hash}. Activity service unavailable; the transaction remains confirmed.`);
+      }
+      setLastAction(result.hash);
+      setTransactionPreview(null);
+      previewSeq.current += 1;
+      await refresh();
+      return result;
+    });
+  }
+
+  useEffect(() => {
+    if (!transactionPreview || transactionPreview.status !== 'ready') return;
+    const liveRequest = liveRequestFor(transactionPreview.request);
+    const validation = validateTransactionIntent(transactionPreview.intent, {request: liveRequest, context: currentActionContext(liveRequest)});
+    if (!validation.valid) {
+      setTransactionPreview(previous => previous && previous.id === transactionPreview.id
+        ? {...previous, status: 'invalid', invalidReason: {code: validation.code, message: validation.message}, error: validation.message}
+        : previous);
+    }
+  }, [transactionPreview?.id, transactionPreview?.status, address, markets, positions, source, now]);
+
+  useEffect(() => {
+    if (!transactionPreview || transactionPreview.status !== 'ready' || !address) return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      checkWallet(address).catch(error => {
+        if (stopped) return;
+        const message = `${error.message || 'The wallet account or network changed.'} Close this preview and confirm a new transaction.`;
+        setTransactionPreview(previous => previous && previous.id === transactionPreview.id
+          ? {...previous, status: 'invalid', invalidReason: {code: 'wallet_changed', message}, error: message}
+          : previous);
+      });
+    }, 2000);
+    return () => {stopped = true; clearInterval(timer);};
+  }, [transactionPreview?.id, transactionPreview?.status, address]);
+
   async function connectWallet() {
     const wallet = await connect();
     setAddress(wallet);
@@ -320,9 +490,9 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const activePage = location.pathname === '/markets/price' ? 'price' : location.pathname === '/markets/event' ? 'event' : location.pathname === '/positions' ? 'positions' : location.pathname === '/activity' ? 'activity' : location.pathname === '/review-queue' ? 'reviewQueue' : location.pathname === '/settings' ? 'settings' : location.pathname === '/profile' ? 'profile' : 'markets';
   const pagePaths = {markets: '/markets', price: '/markets/price', event: '/markets/event', positions: '/positions', activity: '/activity', reviewQueue: '/review-queue', settings: '/settings', profile: '/profile'};
   const navigate = page => routerNavigate(pagePaths[page] || '/markets');
-  const requestResolution = marketId => runAction(() => send('request', [sc.u32(marketId)]));
-  const claimPosition = marketId => runAction(() => send('claim', [sc.address(address), sc.u32(marketId)]));
-  const predict = (marketId, side, amount) => runAction(() => send('predict', [sc.address(address), sc.u32(marketId), sc.u32(side), sc.i128(parseAmount(amount))]));
+  const requestResolution = (marketId, context = {}) => openTransactionPreview({type: 'request', marketId, ...context});
+  const claimPosition = (marketId, context = {}) => openTransactionPreview({type: 'claim', marketId, ...context});
+  const predict = (marketId, side, amount, context = {}) => openTransactionPreview({type: 'predict', marketId, side, amount, ...context});
   const marketProps = {
     markets: matchingMarkets,
     positions,
@@ -386,5 +556,6 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       </main>
     </div>
     {showCreate && <CreateMarketModal address={address} isWalletCurrent={() => currentAddress.current === address} busy={busy} previewMode={previewMode} escrow={escrow} onClose={() => setShowCreate(false)} onCreate={(data, onError) => runAction(() => createMarket(data), onError)} />}
+    {transactionPreview && <TransactionPreviewDialog preview={transactionPreview} busy={busy} onClose={closeTransactionPreview} onConfirm={confirmTransactionPreview} />}
   </div>;
 }
