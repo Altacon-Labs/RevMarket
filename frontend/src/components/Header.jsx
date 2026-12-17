@@ -164,12 +164,12 @@ export default function Header({
         </div>
 
         <button
-          className="button button-primary auth-action"
+          className="button button-secondary auth-action"
           disabled={!authenticated && !authEnabled}
-          title={!authenticated && !authEnabled ? 'Configure VITE_PRIVY_APP_ID to enable sign-in' : undefined}
+          title={!authenticated && !authEnabled ? 'Optional app sign-in is unavailable. You can still connect Freighter.' : undefined}
           onClick={() => (authenticated ? onLogout?.() : onLogin?.())}
         >
-          {authenticated ? 'Sign out' : 'Sign in'}
+          {authenticated ? 'Sign out' : 'Sign in (optional)'}
         </button>
 
         {/* Freighter Wallet Container with Dropdown Menu */}
@@ -177,7 +177,7 @@ export default function Header({
           <button
             className={`wallet-button${address ? ' has-dropdown' : ''}`}
             aria-label={address ? `Freighter wallet ${shortAddress(address)}. Click for options` : 'Connect Freighter Stellar wallet'}
-            title={address ? 'Freighter wallet options' : 'Connect a Stellar wallet with Freighter'}
+            title={address ? 'Freighter wallet options' : 'Connect Freighter directly; no app sign-in required'}
             aria-expanded={walletDropdownOpen}
             aria-haspopup={address ? 'true' : undefined}
             disabled={busy}

@@ -23,9 +23,7 @@ export default function MarketDetailPage({
   client,
   contractId,
   loading = false,
-  authenticated,
   onConnect,
-  onLogin,
   busy,
   now,
   previewMode,
@@ -222,8 +220,6 @@ export default function MarketDetailPage({
   const estimatedPayout = estimateLegacyPayout({yesPool, noPool, side, stake: stakeUnits});
 
   const isUserConnected = Boolean(address);
-  const isUserSignedIn = Boolean(authenticated);
-  const canPlaceOrder = isUserConnected || isUserSignedIn;
 
   return (
     <div className="market-detail-page">
@@ -325,15 +321,14 @@ export default function MarketDetailPage({
                   <span>XLM</span>
                 </label>
                 <p className="position-note">Estimated payout (legacy settlement): <strong>{estimatedPayout === null ? '—' : `${formatAmount(estimatedPayout)} XLM`}</strong></p>
+                <p className="position-note">Confirm to review and sign this transaction in Freighter. Connecting your wallet does not authorize spending.</p>
                 <button type="submit" className="button button-primary market-submit" disabled={busy || numericAmount <= 0}>Confirm position</button>
               </form>
-            ) : canPredict && !isUserConnected && isUserSignedIn ? (
+            ) : !isUserConnected && !previewMode ? (
               <div className="detail-trade-form">
-                <p className="position-note">Connect Freighter to approve a Stellar Testnet transaction.</p>
+                <p className="position-note">Connect Freighter to identify your Testnet wallet. No app sign-in is needed. You will review and sign a transaction only after confirming an action.</p>
                 <button type="button" className="button button-primary market-submit" disabled={busy} onClick={onConnect}>Connect Freighter</button>
               </div>
-            ) : !canPlaceOrder ? (
-              <p className="preview-note">Sign in and connect a Testnet wallet to trade this market.</p>
             ) : timedOut || market.status === 3 ? (
               <p className="position-note">This market is refundable. Any unclaimed position can be claimed below.</p>
             ) : closed && market.status === 0 ? (
@@ -341,7 +336,7 @@ export default function MarketDetailPage({
             ) : (
               <p className="preview-note">This market is not accepting new positions.</p>
             )}
-            {market.status === 0 && closed && !timedOut && (
+            {isUserConnected && !previewMode && market.status === 0 && closed && !timedOut && (
               <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id)}>Request resolution</button>
             )}
             {canClaim && (

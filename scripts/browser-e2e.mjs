@@ -11,6 +11,7 @@ import {openStore} from '../backend/store.mjs';
 import {createMarketEventIngestor} from '../backend/indexer.mjs';
 import {DEFAULT_VERIFIED_ACTIVITY_CONTRACT_ID} from '../backend/verified-activity.mjs';
 import {sc} from '../shared/stellar.mjs';
+import {testOnboarding} from './browser-onboarding.mjs';
 
 const origin = 'http://127.0.0.1:5173';
 const admin = Keypair.random();
@@ -25,9 +26,9 @@ const identities = new Map([
 ]);
 const children = [];
 
-function start(command, args, env) {
+function start(command, args, env, cwd = process.cwd()) {
   const child = spawn(command, args, {
-    cwd: process.cwd(),
+    cwd,
     env: {...process.env, ...env},
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -74,7 +75,7 @@ async function switchWallet(page, address) {
     window.__REVMARKET_E2E__.wallet.address = next;
     window.__REVMARKET_E2E__.wallet.connected = false;
   }, address);
-  await page.getByRole('button', {name: 'Connect Freighter', exact: true}).click();
+  await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).click();
 }
 
 async function api(page, path, {method = 'GET', body} = {}) {
@@ -104,10 +105,11 @@ const backend = start(process.execPath, ['--experimental-sqlite', 'backend/serve
   CONTRACT_ID: contractId,
   INDEXER_STALE_AFTER_SECONDS: '120',
 });
-const frontend = start('npm', ['run', 'dev', '--workspace', 'frontend', '--', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
+const frontend = start(process.execPath, [join(process.cwd(), 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
   VITE_E2E_TEST_MODE: 'true',
   VITE_CONTRACT_ID: contractId,
-});
+  VITE_READ_ACCOUNT: admin.publicKey(),
+}, join(process.cwd(), 'frontend'));
 
 let browser;
 try {
@@ -115,6 +117,7 @@ try {
   await waitFor(origin, frontend);
 
   browser = await chromium.launch({headless: true});
+  await testOnboarding(browser, origin);
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
@@ -172,9 +175,10 @@ try {
         async isConnected() { return this.connected; },
         async isAllowed() { return this.connected; },
         async signMessage() {
-          const signedMessage = this.pendingSignatures[this.address];
+          const wallet = state.wallet;
+          const signedMessage = wallet.pendingSignatures[wallet.address];
           if (!signedMessage) return {error: 'No deterministic signature was prepared'};
-          return {signedMessage, signerAddress: this.address};
+          return {signedMessage, signerAddress: wallet.address};
         },
         async signTransaction(xdr) {
           if (this.rejectNextSign) {
@@ -256,7 +260,7 @@ try {
 
   // Settings: connect a deterministic Testnet wallet, establish a session and manage a reviewer.
   await page.goto(`${origin}/settings`);
-  await page.getByRole('button', {name: 'Connect Freighter', exact: true}).click();
+  await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).click();
   await page.getByRole('button', {name: 'Verify super-admin access'}).click();
   await page.getByText('Super admin', {exact: true}).waitFor();
   await page.getByLabel('Reviewer Stellar G-address').fill(reviewer.publicKey());
@@ -419,6 +423,10 @@ try {
   await page.locator('.form-error').waitFor();
 
   console.log('Browser fixture scenarios passed: Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
+} catch (error) {
+  console.error(`Frontend server output:\n${frontend.output()}`);
+  console.error(`Backend server output:\n${backend.output()}`);
+  throw error;
 } finally {
   if (browser) await browser.close();
   for (const child of children.reverse()) {
