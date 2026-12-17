@@ -284,7 +284,6 @@ export default function PublicationIntentPage({
 
   useEffect(() => {
     loadIntent();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draftId, intentId, revisionId]);
 
   if (loading && !state) {
