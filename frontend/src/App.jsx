@@ -75,7 +75,6 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const currentAddress = useRef(address);
   currentAddress.current = address;
   const [promptDismissed, setPromptDismissed] = useState(false);
-  const autoConnectAttempted = useRef(false);
   const [activitySession, setActivitySession] = useState(null);
   const [positionCoverage, setPositionCoverage] = useState({complete: true, hasGaps: false, extraCount: 0});
 
@@ -87,7 +86,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     return () => {active = false;};
   }, [address]);
 
-  // Auto-connect Freighter for returning users or upon Privy authentication
+  // Auto-connect Freighter for returning users who already authorized this origin
   useEffect(() => {
     let cancelled = false;
     async function checkAutoConnect() {
@@ -98,24 +97,12 @@ export default function App({privyEnabled = false, ready = false, authenticated 
           setAddress(existing.address);
           setObservedNetwork(existing.observed);
           setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, existing.observed));
-        } else if (authenticated && !autoConnectAttempted.current && !promptDismissed) {
-          autoConnectAttempted.current = true;
-          try {
-            const connected = await connectWithNetwork();
-            if (!cancelled && connected.address) {
-              setAddress(connected.address);
-              setObservedNetwork(connected.observed);
-              setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, connected.observed));
-            }
-          } catch {
-            // User can still connect via topbar button or banner
-          }
         }
       } catch {}
     }
     checkAutoConnect();
     return () => { cancelled = true; };
-  }, [authenticated, address, promptDismissed]);
+  }, [address]);
 
   // Observe live Freighter account/network changes while connected
   useEffect(() => {
@@ -410,7 +397,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
             variant="full"
           />
         )}
-        {authenticated && !address && !promptDismissed && (
+        {authenticated && !address && !promptDismissed && activePage !== 'settings' && (
           <div className="wallet-prompt-banner" role="region" aria-label="Connect wallet notice">
             <div className="wallet-prompt-content">
               <div className="wallet-prompt-icon"><PhosphorIcon name="wallet" size={20} /></div>
