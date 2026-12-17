@@ -67,7 +67,6 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const currentAddress = useRef(address);
   currentAddress.current = address;
   const [promptDismissed, setPromptDismissed] = useState(false);
-  const autoConnectAttempted = useRef(false);
   const [activitySession, setActivitySession] = useState(null);
   const [positionCoverage, setPositionCoverage] = useState({complete: true, hasGaps: false, extraCount: 0});
 
@@ -79,7 +78,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     return () => {active = false;};
   }, [address]);
 
-  // Auto-connect Freighter for returning users or upon Privy authentication
+  // Discover an existing Freighter connection without prompting for access.
   useEffect(() => {
     let cancelled = false;
     async function checkAutoConnect() {
@@ -88,20 +87,12 @@ export default function App({privyEnabled = false, ready = false, authenticated 
         const existing = await getExistingAddress();
         if (!cancelled && existing) {
           setAddress(existing);
-        } else if (authenticated && !autoConnectAttempted.current && !promptDismissed) {
-          autoConnectAttempted.current = true;
-          try {
-            const connected = await connect();
-            if (!cancelled && connected) setAddress(connected);
-          } catch {
-            // User can still connect via topbar button or banner
-          }
         }
       } catch {}
     }
     checkAutoConnect();
     return () => { cancelled = true; };
-  }, [authenticated, address, promptDismissed]);
+  }, [address]);
 
   async function refresh(isInitial = false) {
     if (isInitial) {
@@ -365,10 +356,10 @@ export default function App({privyEnabled = false, ready = false, authenticated 
           <Route path="/markets" element={<><div className="page-heading"><div><p className="eyebrow">PREDICTION MARKETS</p><h1>Prediction markets</h1></div></div><MarketGrid {...marketProps} showLiveRow /></>} />
           <Route path="/markets/price" element={<><div className="page-heading"><div><p className="eyebrow">PRICE MARKETS</p><h1>Price markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Price')} /></>} />
           <Route path="/markets/event" element={<><div className="page-heading"><div><p className="eyebrow">EVENT MARKETS</p><h1>Event markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Event')} /></>} />
-          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} authenticated={authenticated} onConnect={() => runAction(connectWallet)} onLogin={onLogin} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
+          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} onConnect={() => runAction(connectWallet)} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
           <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
           <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
-          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authenticated={authenticated} authEnabled={privyEnabled && ready} onLogin={onLogin} onConnect={() => runAction(connectWallet)} />} />
+          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} onConnect={() => runAction(connectWallet)} />} />
           <Route path="/drafts/:draftId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/drafts/:draftId/revisions/:revisionId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/publication-intents/:intentId" element={<PublicationIntentPage now={now} />} />
