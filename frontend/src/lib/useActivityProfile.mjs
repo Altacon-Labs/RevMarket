@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {api, signInActivity} from './backend.mjs';
+import {api, ensureActivitySession, SESSION_EXPIRED_MESSAGE} from './backend.mjs';
 import {
   deleteActivityProfile,
   loadActivityProfileState,
@@ -11,7 +11,19 @@ export function useActivityProfile({address, lastAction = ''} = {}) {
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const activeAddress = useRef(address);
+  const actionPending = useRef(false);
   activeAddress.current = address;
+
+  useEffect(() => {
+    const invalidate = event => {
+      generation.current++;
+      setState({status: 'online', profile: null, items: [],
+        sessionExpired: event.detail?.reason !== 'logout',
+        message: event.detail?.reason === 'logout' ? '' : SESSION_EXPIRED_MESSAGE});
+    };
+    window.addEventListener('revmarket:activity-session-invalidated', invalidate);
+    return () => window.removeEventListener('revmarket:activity-session-invalidated', invalidate);
+  }, []);
 
   const load = useCallback(async () => {
     const version = ++generation.current;
@@ -29,27 +41,33 @@ export function useActivityProfile({address, lastAction = ''} = {}) {
   }, [address, lastAction, load]);
 
   const run = useCallback(async action => {
-    if (busy) return null;
+    if (actionPending.current) return null;
+    actionPending.current = true;
     const expected = address;
+    const version = generation.current;
     setBusy(true);
     try {
       const result = await action();
-      if (activeAddress.current === expected && result?.reload !== false) {
+      if (activeAddress.current === expected && version === generation.current && result?.reload !== false) {
         await load();
       }
       return result;
     } catch (error) {
-      if (activeAddress.current === expected) {
+      if (activeAddress.current === expected && version === generation.current) {
         setState(s => ({...s, message: error?.message || 'Activity profile request failed.'}));
       }
       return null;
     } finally {
+      actionPending.current = false;
       setBusy(false);
     }
   }, [address, busy, load]);
 
   const signIn = useCallback(
-    () => run(() => signInActivity(address, () => activeAddress.current === address)),
+    () => run(() => {
+      const version = generation.current;
+      return ensureActivitySession(address, {isCurrent: () => activeAddress.current === address && generation.current === version});
+    }),
     [address, run],
   );
 

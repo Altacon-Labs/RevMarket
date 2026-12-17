@@ -11,6 +11,7 @@ import {openStore} from '../backend/store.mjs';
 import {createMarketEventIngestor} from '../backend/indexer.mjs';
 import {DEFAULT_VERIFIED_ACTIVITY_CONTRACT_ID} from '../backend/verified-activity.mjs';
 import {sc} from '../shared/stellar.mjs';
+import {sessionRecoveryScenarios} from './session-recovery-browser.mjs';
 
 const origin = 'http://127.0.0.1:5173';
 const admin = Keypair.random();
@@ -74,7 +75,7 @@ async function switchWallet(page, address) {
     window.__REVMARKET_E2E__.wallet.address = next;
     window.__REVMARKET_E2E__.wallet.connected = false;
   }, address);
-  await page.getByRole('button', {name: 'Connect Freighter', exact: true}).click();
+  await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).click();
 }
 
 async function api(page, path, {method = 'GET', body} = {}) {
@@ -104,7 +105,7 @@ const backend = start(process.execPath, ['--experimental-sqlite', 'backend/serve
   CONTRACT_ID: contractId,
   INDEXER_STALE_AFTER_SECONDS: '120',
 });
-const frontend = start('npm', ['run', 'dev', '--workspace', 'frontend', '--', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
+const frontend = start(process.execPath, ['node_modules/vite/bin/vite.js', 'frontend', '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
   VITE_E2E_TEST_MODE: 'true',
   VITE_CONTRACT_ID: contractId,
 });
@@ -161,9 +162,11 @@ try {
       wallet: {
         address: initialWallet,
         connected: false,
+        allowConnect: false,
         rejectNextSign: false,
         pendingSignatures: {},
         async requestAccess() {
+          if (!this.allowConnect) return {error: 'Fixture wallet awaits an explicit connection'};
           this.connected = true;
           return {address: this.address};
         },
@@ -171,10 +174,10 @@ try {
         async getNetworkDetails() { return {networkPassphrase: 'Test SDF Network ; September 2015'}; },
         async isConnected() { return this.connected; },
         async isAllowed() { return this.connected; },
-        async signMessage() {
-          const signedMessage = this.pendingSignatures[this.address];
+        async signMessage(message, {address}) {
+          const signedMessage = window.__REVMARKET_E2E__.wallet.pendingSignatures[address];
           if (!signedMessage) return {error: 'No deterministic signature was prepared'};
-          return {signedMessage, signerAddress: this.address};
+          return {signedMessage, signerAddress: address};
         },
         async signTransaction(xdr) {
           if (this.rejectNextSign) {
@@ -255,8 +258,11 @@ try {
   });
 
   // Settings: connect a deterministic Testnet wallet, establish a session and manage a reviewer.
-  await page.goto(`${origin}/settings`);
-  await page.getByRole('button', {name: 'Connect Freighter', exact: true}).click();
+  await page.goto(`${origin}/settings`, {waitUntil: 'domcontentloaded'});
+  await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).evaluate(button => {
+    window.__REVMARKET_E2E__.wallet.allowConnect = true;
+    button.click();
+  });
   await page.getByRole('button', {name: 'Verify super-admin access'}).click();
   await page.getByText('Super admin', {exact: true}).waitFor();
   await page.getByLabel('Reviewer Stellar G-address').fill(reviewer.publicKey());
@@ -268,157 +274,168 @@ try {
   await page.getByRole('button', {name: 'Verify super-admin access'}).click();
   await page.getByText('Not authorized', {exact: true}).waitFor();
 
-  const now = Math.floor(Date.now() / 1000);
-  const draft = await api(page, '/api/drafts', {
-    method: 'POST',
-    body: {
-      question: 'Browser fixture: will the approved event resolve YES?',
-      category: 'testing',
-      tradingClose: now + 3600,
-      observationTime: now + 3700,
-      resolutionDeadline: now + 7200,
-      yesRule: 'Resolve YES when the fixture observation is positive.',
-      noRule: 'Resolve NO when the fixture observation is zero or negative.',
-      equalityRule: 'Exact equality resolves NO.',
-      sources: ['https://example.com/fixture'],
-      fallbackRule: 'Use the deterministic fixture observation.',
-      unavailableDataRule: 'Refund if the fixture observation is unavailable by the deadline.',
-      collateral: 'native',
-      feeBps: 30,
-      resolver: reviewer.publicKey(),
-      policyVersion: 'browser-fixture-v1',
-      implementationVersion: 'legacy',
-    },
-  });
-  if (draft.status !== 201) throw new Error(`Draft creation failed: ${JSON.stringify(draft)}`);
-  const draftId = draft.body.id;
-  const submitted = await api(page, `/api/drafts/${draftId}/submit`, {method: 'POST', body: {}});
-  if (submitted.status !== 200) throw new Error(`Draft submission failed: ${JSON.stringify(submitted)}`);
+  await sessionRecoveryScenarios({page, context, api});
 
-  await switchWallet(page, reviewer.publicKey());
-  await page.getByRole('button', {name: 'Verify super-admin access'}).click();
-  await page.getByText('Not authorized', {exact: true}).waitFor();
-  const reviewed = await api(page, `/api/drafts/${draftId}/review`, {
-    method: 'POST',
-    body: {decision: 'approved', reason: 'Approved by browser fixture reviewer', expectedRevisionId: draft.body.revisionId},
-  });
-  if (reviewed.status !== 200) throw new Error(`Reviewer decision failed: ${JSON.stringify(reviewed)}`);
-
-  await switchWallet(page, creator.publicKey());
-  await page.getByRole('button', {name: 'Verify super-admin access'}).click();
-  await page.getByText('Not authorized', {exact: true}).waitFor();
-  await navigate(page, `/drafts/${draftId}/publish`);
-  await page.getByTestId('intent-status-pill').getByText('PENDING').waitFor();
-  const intentHeading = await page.locator('h1').textContent();
-  const intentId = Number(intentHeading.match(/#(\d+)/)?.[1]);
-  if (!intentId) throw new Error(`Could not read created publication intent: ${intentHeading}`);
-  const reloadedPage = await context.newPage();
-  await reloadedPage.goto(`${origin}/publication-intents/${intentId}`);
-  await reloadedPage.getByTestId('intent-status-pill').waitFor();
-  if (!(await reloadedPage.getByTestId('intent-status-pill').textContent()).includes('PENDING')) {
-    throw new Error('Publication intent did not persist as pending after a fresh browser page load');
-  }
-  await reloadedPage.close();
-
-  // Browser legacy-market lifecycle: take a position, request settlement, resolve, then claim.
-  await switchWallet(page, trader.publicKey());
-  await page.getByRole('button', {name: 'Verify super-admin access'}).click();
-  await page.getByText('Not authorized', {exact: true}).waitFor();
-  await page.getByRole('button', {name: 'All markets'}).click();
-  const firstCard = page.locator('.market-card').filter({hasText: 'Will browser fixture market settle YES?'});
-  await firstCard.getByRole('button', {name: 'YES'}).click();
-  await page.getByRole('button', {name: 'Confirm position'}).click();
-  await page.getByText(/Confirmed: fixture-predict-1/).waitFor();
-
-  await page.evaluate(() => window.__REVMARKET_E2E__.advanceClose(1));
-  await page.getByRole('button', {name: 'My positions'}).click();
-  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
-  await page.getByRole('button', {name: 'Request'}).click();
-  await page.evaluate(() => window.__REVMARKET_E2E__.resolve(1));
-  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
-
-  await navigate(page, '/event/will-browser-fixture-market-settle-yes#1');
-  await page.locator('[data-testid="settlement-evidence"]').waitFor();
-  await page.locator('[data-testid="settlement-evidence"] input[type="file"]').setInputFiles({
-    name: 'fixture-evidence.json',
-    mimeType: 'application/json',
-    buffer: Buffer.from(evidenceText),
-  });
-  await page.getByText(/Integrity verified/).waitFor();
-
-  // Exercise the real indexer against a deterministic RPC page, then assert the API
-  // reports the event and correctly marks an old checkpoint as stale.
-  const indexedAt = Math.floor(Date.now() / 1000);
-  const event = {
-    type: 'contract',
-    id: 'browser-fixture-predict-1',
-    ledger: 1201,
-    ledgerClosedAt: new Date(indexedAt * 1000).toISOString(),
-    txHash: createHash('sha256').update('browser-fixture-predict').digest('hex'),
-    contractId,
-    topic: [nativeToScVal('predict', {type: 'symbol'}), sc.u32(1)],
-    value: xdr.ScVal.scvVec([sc.address(trader.publicKey()), sc.u32(0), sc.i128(10_000_000n)]),
-  };
-  let eventPageReturned = false;
-  const ingestor = createMarketEventIngestor({
-    db,
-    contractId,
-    rpcClient: {
-      async getNetwork() { return {passphrase: Networks.TESTNET, protocolVersion: 30}; },
-      async getEvents() {
-        if (eventPageReturned) {
-          return {oldestLedger: 1000, latestLedger: 1201, cursor: 'browser-fixture-cursor-2', events: []};
-        }
-        eventPageReturned = true;
-        return {oldestLedger: 1000, latestLedger: 1201, cursor: 'browser-fixture-cursor-1', events: [event]};
+  if (!process.argv.includes('--session-recovery-only')) {
+    const now = Math.floor(Date.now() / 1000);
+    const draft = await api(page, '/api/drafts', {
+      method: 'POST',
+      body: {
+        question: 'Browser fixture: will the approved event resolve YES?',
+        category: 'testing',
+        tradingClose: now + 3600,
+        observationTime: now + 3700,
+        resolutionDeadline: now + 7200,
+        yesRule: 'Resolve YES when the fixture observation is positive.',
+        noRule: 'Resolve NO when the fixture observation is zero or negative.',
+        equalityRule: 'Exact equality resolves NO.',
+        sources: ['https://example.com/fixture'],
+        fallbackRule: 'Use the deterministic fixture observation.',
+        unavailableDataRule: 'Refund if the fixture observation is unavailable by the deadline.',
+        collateral: 'native',
+        feeBps: 30,
+        resolver: reviewer.publicKey(),
+        policyVersion: 'browser-fixture-v1',
+        implementationVersion: 'legacy',
       },
-    },
-    startLedger: 1201,
-    pageLimit: 10,
-    maxPages: 3,
-    now: () => indexedAt,
-  });
-  const ingestion = await ingestor.sync();
-  if (ingestion.status !== 'ok' || ingestion.insertedCount !== 1) {
-    throw new Error(`Fixture event ingestion failed: ${JSON.stringify(ingestion)}`);
+    });
+    if (draft.status !== 201) throw new Error(`Draft creation failed: ${JSON.stringify(draft)}`);
+    const draftId = draft.body.id;
+    const submitted = await api(page, `/api/drafts/${draftId}/submit`, {method: 'POST', body: {}});
+    if (submitted.status !== 200) throw new Error(`Draft submission failed: ${JSON.stringify(submitted)}`);
+
+    await switchWallet(page, reviewer.publicKey());
+    await page.getByRole('button', {name: 'Verify super-admin access'}).click();
+    await page.getByText('Not authorized', {exact: true}).waitFor();
+    const reviewed = await api(page, `/api/drafts/${draftId}/review`, {
+      method: 'POST',
+      body: {decision: 'approved', reason: 'Approved by browser fixture reviewer', expectedRevisionId: draft.body.revisionId},
+    });
+    if (reviewed.status !== 200) throw new Error(`Reviewer decision failed: ${JSON.stringify(reviewed)}`);
+
+    await switchWallet(page, creator.publicKey());
+    await page.getByRole('button', {name: 'Verify super-admin access'}).click();
+    await page.getByText('Not authorized', {exact: true}).waitFor();
+    await navigate(page, `/drafts/${draftId}/publish`);
+    await page.getByTestId('intent-status-pill').getByText('PENDING').waitFor();
+    const intentHeading = await page.locator('h1').textContent();
+    const intentId = Number(intentHeading.match(/#(\d+)/)?.[1]);
+    if (!intentId) throw new Error(`Could not read created publication intent: ${intentHeading}`);
+    const reloadedPage = await context.newPage();
+    await reloadedPage.goto(`${origin}/publication-intents/${intentId}`, {waitUntil: 'domcontentloaded'});
+    await reloadedPage.getByTestId('intent-status-pill').waitFor();
+    if (!(await reloadedPage.getByTestId('intent-status-pill').textContent()).includes('PENDING')) {
+      throw new Error('Publication intent did not persist as pending after a fresh browser page load');
+    }
+    await reloadedPage.close();
+
+    // Browser legacy-market lifecycle: take a position, request settlement, resolve, then claim.
+    await switchWallet(page, trader.publicKey());
+    await page.getByRole('button', {name: 'Verify super-admin access'}).click();
+    await page.getByText('Not authorized', {exact: true}).waitFor();
+    await page.getByRole('button', {name: 'All markets'}).click();
+    const firstCard = page.locator('.market-card').filter({hasText: 'Will browser fixture market settle YES?'});
+    await firstCard.getByRole('button', {name: 'YES'}).click();
+    await page.getByRole('button', {name: 'Confirm position'}).click();
+    await page.getByText(/Confirmed: fixture-predict-1/).waitFor();
+
+    await page.evaluate(() => window.__REVMARKET_E2E__.advanceClose(1));
+    await page.getByRole('button', {name: 'My positions'}).click();
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+    await page.getByRole('button', {name: 'Request'}).click();
+    await page.evaluate(() => window.__REVMARKET_E2E__.resolve(1));
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+
+    await navigate(page, '/event/will-browser-fixture-market-settle-yes#1');
+    await page.locator('[data-testid="settlement-evidence"]').waitFor();
+    await page.locator('[data-testid="settlement-evidence"] input[type="file"]').setInputFiles({
+      name: 'fixture-evidence.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(evidenceText),
+    });
+    await page.getByText(/Integrity verified/).waitFor();
+
+    // Exercise the real indexer against a deterministic RPC page, then assert the API
+    // reports the event and correctly marks an old checkpoint as stale.
+    const indexedAt = Math.floor(Date.now() / 1000);
+    const event = {
+      type: 'contract',
+      id: 'browser-fixture-predict-1',
+      ledger: 1201,
+      ledgerClosedAt: new Date(indexedAt * 1000).toISOString(),
+      txHash: createHash('sha256').update('browser-fixture-predict').digest('hex'),
+      contractId,
+      topic: [nativeToScVal('predict', {type: 'symbol'}), sc.u32(1)],
+      value: xdr.ScVal.scvVec([sc.address(trader.publicKey()), sc.u32(0), sc.i128(10_000_000n)]),
+    };
+    let eventPageReturned = false;
+    const ingestor = createMarketEventIngestor({
+      db,
+      contractId,
+      rpcClient: {
+        async getNetwork() { return {passphrase: Networks.TESTNET, protocolVersion: 30}; },
+        async getEvents() {
+          if (eventPageReturned) {
+            return {oldestLedger: 1000, latestLedger: 1201, cursor: 'browser-fixture-cursor-2', events: []};
+          }
+          eventPageReturned = true;
+          return {oldestLedger: 1000, latestLedger: 1201, cursor: 'browser-fixture-cursor-1', events: [event]};
+        },
+      },
+      startLedger: 1201,
+      pageLimit: 10,
+      maxPages: 3,
+      now: () => indexedAt,
+    });
+    const ingestion = await ingestor.sync();
+    if (ingestion.status !== 'ok' || ingestion.insertedCount !== 1) {
+      throw new Error(`Fixture event ingestion failed: ${JSON.stringify(ingestion)}`);
+    }
+    db.prepare('UPDATE ingestion_checkpoints SET updated_at = ? WHERE network_passphrase = ? AND contract_id = ?')
+      .run(indexedAt - 600, Networks.TESTNET, contractId);
+    const verifiedActivity = await api(page, '/api/activity/verified');
+    if (
+      verifiedActivity.status !== 200 ||
+      !verifiedActivity.body.items.some(item => item.eventId === event.id) ||
+      verifiedActivity.body.freshness.stale !== true
+    ) {
+      throw new Error(`Verified activity / stale checkpoint assertion failed: ${JSON.stringify(verifiedActivity)}`);
+    }
+    await page.getByRole('button', {name: 'My positions'}).click();
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+    await page.getByRole('button', {name: 'Claim'}).click();
+
+    // Timeout refund path.
+    await navigate(page, '/event/will-browser-fixture-timeout-refund-work#2');
+    await page.getByRole('button', {name: 'Confirm position'}).click();
+    await page.evaluate(() => window.__REVMARKET_E2E__.advanceDeadline(2));
+    await page.getByRole('button', {name: 'My positions'}).click();
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+    await page.getByRole('button', {name: 'Claim'}).click();
+
+    // Wallet rejection must remain visible and must not create a position.
+    await navigate(page, '/event/will-browser-fixture-reject-a-wallet-signature#3');
+    await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.rejectNextSign = true; });
+    await page.getByRole('button', {name: 'Confirm position'}).click();
+    await page.locator('.status-message').getByText(/Wallet signature declined/).waitFor();
+
+    // A reviewer API outage is surfaced as an error rather than a false successful refresh.
+    await switchWallet(page, admin.publicKey());
+    await page.getByRole('button', {name: 'Verify super-admin access'}).click();
+    await page.getByText('Super admin', {exact: true}).waitFor();
+    await page.route('**/api/admin/reviewers', route => route.abort());
+    await page.getByRole('button', {name: 'Refresh', exact: true}).click();
+    await page.locator('.form-error').waitFor();
+
+    console.log('Browser fixture scenarios passed: Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
   }
-  db.prepare('UPDATE ingestion_checkpoints SET updated_at = ? WHERE network_passphrase = ? AND contract_id = ?')
-    .run(indexedAt - 600, Networks.TESTNET, contractId);
-  const verifiedActivity = await api(page, '/api/activity/verified');
-  if (
-    verifiedActivity.status !== 200 ||
-    !verifiedActivity.body.items.some(item => item.eventId === event.id) ||
-    verifiedActivity.body.freshness.stale !== true
-  ) {
-    throw new Error(`Verified activity / stale checkpoint assertion failed: ${JSON.stringify(verifiedActivity)}`);
+} catch (error) {
+  const page = browser?.contexts()[0]?.pages()[0];
+  if (page && process.env.SESSION_RECOVERY_SCREENSHOT) {
+    await page.screenshot({path: `${process.env.SESSION_RECOVERY_SCREENSHOT}.failure.png`}).catch(() => {});
+    console.error((await page.locator('body').innerText().catch(() => '')).slice(0, 4000));
   }
-  await page.getByRole('button', {name: 'My positions'}).click();
-  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
-  await page.getByRole('button', {name: 'Claim'}).click();
-
-  // Timeout refund path.
-  await navigate(page, '/event/will-browser-fixture-timeout-refund-work#2');
-  await page.getByRole('button', {name: 'Confirm position'}).click();
-  await page.evaluate(() => window.__REVMARKET_E2E__.advanceDeadline(2));
-  await page.getByRole('button', {name: 'My positions'}).click();
-  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
-  await page.getByRole('button', {name: 'Claim'}).click();
-
-  // Wallet rejection must remain visible and must not create a position.
-  await navigate(page, '/event/will-browser-fixture-reject-a-wallet-signature#3');
-  await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.rejectNextSign = true; });
-  await page.getByRole('button', {name: 'Confirm position'}).click();
-  await page.locator('.status-message').getByText(/Wallet signature declined/).waitFor();
-
-  // A reviewer API outage is surfaced as an error rather than a false successful refresh.
-  await switchWallet(page, admin.publicKey());
-  await page.getByRole('button', {name: 'Verify super-admin access'}).click();
-  await page.getByText('Super admin', {exact: true}).waitFor();
-  await page.route('**/api/admin/reviewers', route => route.abort());
-  await page.getByRole('button', {name: 'Refresh', exact: true}).click();
-  await page.locator('.form-error').waitFor();
-
-  console.log('Browser fixture scenarios passed: Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
+  throw error;
 } finally {
   if (browser) await browser.close();
   for (const child of children.reverse()) {
