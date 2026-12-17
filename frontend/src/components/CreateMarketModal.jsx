@@ -220,6 +220,9 @@ export default function CreateMarketModal({
   const [draftsNotice, setDraftsNotice] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
   const [selectedCollateral, setSelectedCollateral] = useState(() => config.initialCollateral);
+
+  // ---- Draft / AI state ----
+  const [error, setError] = useState('');
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState(null);
@@ -352,6 +355,222 @@ export default function CreateMarketModal({
     collateral: selectedCollateral,
     revisionNumber: savedRevision?.revisionNumber || 1,
   };
+
+  // Build the draft body from the current form state.
+  function buildDraftData() {
+    const tradingCloseMs = closesAt ? new Date(closesAt).getTime() : 0;
+    const tradingClose = tradingCloseMs > 0 ? Math.floor(tradingCloseMs / 1000) : Math.floor(Date.now() / 1000) + 86400 * 7;
+    const sourceList = sources
+      .split('\n')
+      .map(s => s.trim())
+      .filter(Boolean);
+    return {
+      question: question.trim(),
+      category,
+      tradingClose,
+      yesRule: yesRule.trim(),
+      noRule: noRule.trim(),
+      equalityRule: equalityRule.trim(),
+      sources: sourceList,
+      fallbackRule: fallbackRule.trim(),
+      unavailableDataRule: unavailableDataRule.trim(),
+      collateral: selectedCollateral,
+      metadata: {kind},
+    };
+  }
+
+  // ---- Manual save (no AI) ----
+  async function handleSaveDraft() {
+    if (!question.trim()) {
+      setError('Enter a question before saving.');
+      return;
+    }
+    setError('');
+    setDraftSaved(false);
+    setSavingDraft(true);
+    try {
+      let pinnedCollateral;
+      try {
+        pinnedCollateral = pinCollateralForDraft(selectedCollateral, {
+          fixtureMode,
+          allowlist: collateralAllowlist,
+          catalog,
+        });
+      } catch (collateralErr) {
+        setError(collateralErr.message);
+        return;
+      }
+      const draftData = {...buildDraftData(), collateral: pinnedCollateral};
+      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
+
+      let next;
+      if (!savedDraft) {
+        const draft = await createDraft({...draftData, origin: 'manual'}, collateralOptions);
+        next = {draftId: draft.id, revisionId: draft.revisionId, revisionNumber: 1, contentHash: draft.contentHash};
+      } else {
+        const saved = await updateDraft(savedDraft.draftId, draftData, {
+          ...collateralOptions,
+          expectedRevisionId: savedDraft.revisionId,
+        });
+        next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
+      }
+      setSavedDraft(next);
+      setRevisionConflict(null);
+      setSavedRevision({
+        id: next.draftId,
+        revisionId: next.revisionId,
+        revisionNumber: next.revisionNumber,
+        contentHash: next.contentHash,
+        question: question.trim(),
+        category,
+        collateral: pinnedCollateral,
+        yesRule: yesRule.trim(),
+        noRule: noRule.trim(),
+        equalityRule: equalityRule.trim(),
+        fallbackRule: fallbackRule.trim(),
+        unavailableDataRule: unavailableDataRule.trim(),
+        tradingClose: draftData.tradingClose,
+      });
+      setDraftSaved(true);
+    } catch (err) {
+      if (err.status === 409 && err.body?.code === 'revision_conflict') {
+        setRevisionConflict({
+          currentRevisionId: err.body.currentRevisionId,
+          currentRevisionNumber: err.body.currentRevisionNumber,
+        });
+      } else {
+        setError(err.message || 'Draft save failed.');
+      }
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  // After a 409 conflict: save the user's current text as a new revision on top of the server's latest.
+  async function handleSaveOverConflict() {
+    if (!revisionConflict) return;
+    setError('');
+    setDraftSaved(false);
+    setSavingDraft(true);
+    try {
+      let pinnedCollateral;
+      try {
+        pinnedCollateral = pinCollateralForDraft(selectedCollateral, {
+          fixtureMode,
+          allowlist: collateralAllowlist,
+          catalog,
+        });
+      } catch (collateralErr) {
+        setError(collateralErr.message);
+        return;
+      }
+      const draftData = {...buildDraftData(), collateral: pinnedCollateral};
+      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
+      const saved = await updateDraft(savedDraft.draftId, draftData, {
+        ...collateralOptions,
+        expectedRevisionId: revisionConflict.currentRevisionId,
+      });
+      const next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
+      setSavedDraft(next);
+      setRevisionConflict(null);
+      setSavedRevision({
+        id: next.draftId,
+        revisionId: next.revisionId,
+        revisionNumber: next.revisionNumber,
+        contentHash: next.contentHash,
+        question: question.trim(),
+        category,
+        collateral: pinnedCollateral,
+      });
+      setDraftSaved(true);
+    } catch (err) {
+      setError(err.message || 'Could not save over conflict.');
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  // After a 409 conflict: discard local edits and reload the server's latest revision.
+  async function handleReloadFromServer() {
+    if (!revisionConflict || !savedDraft) return;
+    setError('');
+    setSavingDraft(true);
+    try {
+      const {getDraft} = await import('../lib/backend.mjs');
+      const full = await getDraft(savedDraft.draftId);
+      const rev = full.revisions?.[0];
+      if (!rev) { setError('Could not reload draft.'); return; }
+      // Rehydrate all form fields from the server revision
+      setQuestion(rev.question || '');
+      setCategory(rev.category || 'General');
+      setKind(rev.metadata?.kind || (typeof rev.metadataJson === 'string' ? (JSON.parse(rev.metadataJson)?.kind || 'event') : 'event'));
+      setClosesAt(epochToDatetimeLocal(rev.tradingClose));
+      setYesRule(rev.yesRule || '');
+      setNoRule(rev.noRule || '');
+      setEqualityRule(rev.equalityRule || '');
+      const srcList = (() => {
+        const raw = rev.sourcesJson || rev.sources;
+        if (Array.isArray(raw)) return raw;
+        if (typeof raw === 'string') { try { return JSON.parse(raw); } catch { return []; } }
+        return [];
+      })();
+      setSources(srcList.join('\n'));
+      setFallbackRule(rev.fallbackRule || '');
+      setUnavailableDataRule(rev.unavailableDataRule || '');
+      if (rev.collateral) setSelectedCollateral(rev.collateral);
+      const next = {draftId: savedDraft.draftId, revisionId: rev.id, revisionNumber: rev.revisionNumber, contentHash: rev.contentHash};
+      setSavedDraft(next);
+      setSavedRevision({...rev, id: savedDraft.draftId, revisionId: rev.id});
+      setRevisionConflict(null);
+    } catch (err) {
+      setError(err.message || 'Could not reload draft from server.');
+    } finally {
+      setSavingDraft(false);
+    }
+  }
+
+  // Open a draft from MyDraftsPanel, rehydrating all fields
+  function handleSelectDraft({draft, revision, reviews}) {
+    setShowMyDrafts(false);
+    if (!revision) return;
+    setQuestion(revision.question || '');
+    setCategory(revision.category || 'General');
+    // Restore kind from metadata_json
+    const meta = (() => {
+      if (revision.metadataJson) {
+        try { return JSON.parse(revision.metadataJson); } catch { return {}; }
+      }
+      return revision.metadata || {};
+    })();
+    setKind(meta.kind || 'event');
+    setClosesAt(epochToDatetimeLocal(revision.tradingClose));
+    setYesRule(revision.yesRule || '');
+    setNoRule(revision.noRule || '');
+    setEqualityRule(revision.equalityRule || '');
+    const srcList = (() => {
+      const raw = revision.sourcesJson || revision.sources;
+      if (Array.isArray(raw)) return raw;
+      if (typeof raw === 'string') { try { return JSON.parse(raw); } catch { return []; } }
+      return [];
+    })();
+    setSources(srcList.join('\n'));
+    setFallbackRule(revision.fallbackRule || '');
+    setUnavailableDataRule(revision.unavailableDataRule || '');
+    if (revision.collateral) setSelectedCollateral(revision.collateral);
+    const next = {draftId: draft.id, revisionId: revision.id, revisionNumber: revision.revisionNumber, contentHash: revision.contentHash};
+    setSavedDraft(next);
+    setSavedRevision({...revision, id: draft.id, revisionId: revision.id});
+    setRevisionConflict(null);
+    setAiSuggestions(null);
+    setDraftSaved(false);
+    setError('');
+    // If draft is not in an editable state, mark read-only
+    if (!['draft', 'changes_requested'].includes(draft.status)) {
+      setReadOnlyStatus(draft.status);
+    } else {
+      setReadOnlyStatus(null);
+    }
+  }
 
   async function handleAiAssist(overwriteRevisionId) {
     if (!address) {
@@ -666,7 +885,7 @@ export default function CreateMarketModal({
       if (imageFile && imageFile.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
       await onCreate({
         kind,
-        category: data.get('category') || 'general',
+        category: category || 'general',
         question: data.get('question'),
         asset: data.get('asset'),
         target: data.get('target'),
@@ -737,8 +956,13 @@ export default function CreateMarketModal({
             </select>
           </label>
         </div>
-        <div>
-          <label>
+
+        {readOnlyStatus && (
+          <div
+            className="form-note"
+            role="status"
+            style={{padding: '8px 12px', background: 'rgba(255,255,255,0.05)', borderRadius: '6px', marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}
+          >
             <span>
               Proposal collateral (draft review only)
               {fixtureMode && <span className="field-optional">Testnet synthetic fixtures enabled</span>}
@@ -800,18 +1024,149 @@ export default function CreateMarketModal({
               <button
                 type="button"
                 className="button button-secondary"
-                disabled={aiSuggestionsStale}
-                onClick={() => applySuggestion(aiSuggestions.suggestions.suggestedQuestion)}
+                style={{fontSize: '12px', padding: '4px 8px'}}
+                onClick={() => setShowMyDrafts(true)}
               >
-                Apply suggestion
+                Switch draft
               </button>
+            )}
+          </div>
+        )}
+
+        {savedDraft && !readOnlyStatus && (
+          <p className="form-note" style={{fontSize: '12px', margin: '0 0 8px'}}>
+            <PhosphorIcon name="floppy-disk" size={12} /> Draft #{savedDraft.draftId} · revision {savedDraft.revisionNumber}
+            {draftSaved && <span style={{color: '#28c881', marginLeft: '8px'}}>Saved</span>}
+          </p>
+        )}
+
+        <form className="dialog-form" onSubmit={submit}>
+          <div className="form-row">
+            <label>Market type
+              <select value={kind} disabled={!draftIsEditable} onChange={event => { setKind(event.target.value); setDraftSaved(false); }}>
+                <option value="event">Event</option>
+                <option value="price">Price</option>
+              </select>
+            </label>
+            <label>Category
+              <select name="category" value={category} disabled={!draftIsEditable} onChange={e => { setCategory(e.target.value); setDraftSaved(false); }}>
+                <option value="Crypto">Crypto</option>
+                <option value="Sports">Sports</option>
+                <option value="Food & Dining">Food &amp; Dining</option>
+                <option value="Politics">Politics</option>
+                <option value="Tech & Science">Tech &amp; Science</option>
+                <option value="Culture & Entertainment">Culture &amp; Entertainment</option>
+                <option value="General">General</option>
+              </select>
+            </label>
+          </div>
+          <div>
+            <label>
+              <span>
+                Collateral asset (Stellar Testnet)
+                {fixtureMode && <span className="field-optional">Testnet synthetic fixtures enabled</span>}
+              </span>
+              <select
+                name="collateral"
+                aria-label="Collateral asset"
+                value={selectedCollateral}
+                disabled={!draftIsEditable}
+                onChange={event => {
+                  setSelectedCollateral(event.target.value);
+                  setError('');
+                  setDraftSaved(false);
+                }}
+              >
+                {(!resolvedCollateral.available || resolvedCollateral.legacy) && (
+                  <option value={selectedCollateral}>
+                    {resolvedCollateral.optionLabel}
+                  </option>
+                )}
+                {catalog.map(entry => (
+                  <option key={entry.contractId} value={entry.contractId}>
+                    {entry.optionLabel}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {duplicateCodesInCatalog.size > 0 && (
+              <p className="form-note" style={{marginTop: '6px', lineHeight: '18px'}}>
+                Multiple Testnet assets share the code <strong>{[...duplicateCodesInCatalog].join(', ')}</strong>. Verify the exact SEP-11 issuer G-address and derived Stellar Asset Contract C-address below.
+              </p>
+            )}
+          </div>
+          {kind === 'event' && <div>
+            <label>Question
+              <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
+                <input
+                  name="question"
+                  value={question}
+                  disabled={!draftIsEditable}
+                  onChange={e => { setQuestion(e.target.value); setDraftSaved(false); }}
+                  required
+                  maxLength="512"
+                  placeholder="Use a precise, verifiable yes/no question"
+                  style={{flex: 1}}
+                />
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={aiLoading || busy || !resolvedCollateral.available || !draftIsEditable}
+                  onClick={() => handleAiAssist()}
+                  style={{whiteSpace: 'nowrap'}}
+                >
+                  {aiLoading ? 'Analyzing…' : 'Improve with AI'}
+                </button>
+              </div>
+            </label>
+            {revisionConflict && (
+              <div className="form-note" role="alert" style={{padding: '10px 12px', background: 'rgba(255,180,0,0.07)', border: '1px solid rgba(255,180,0,0.3)', borderRadius: '6px', margin: '8px 0'}}>
+                <p style={{margin: '0 0 8px'}}>
+                  <PhosphorIcon name="warning" size={14} /> This draft was edited in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is preserved — nothing was overwritten.
+                </p>
+                <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={savingDraft || busy}
+                    onClick={handleSaveOverConflict}
+                  >
+                    Save my version as revision {revisionConflict.currentRevisionNumber + 1}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={savingDraft || busy}
+                    onClick={handleReloadFromServer}
+                  >
+                    Reload server revision {revisionConflict.currentRevisionNumber}
+                  </button>
+                </div>
+              </div>
+            )}
+            {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
+              <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
+              {aiSuggestionsStale && <p className="form-error">
+                These suggestions were generated for this revision, but the draft or form has changed since. They cannot be applied to the current values.
+              </p>}
+              {aiSuggestions.suggestions.suggestedQuestion && <div>
+                <p>Suggested: {aiSuggestions.suggestions.suggestedQuestion}</p>
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={aiSuggestionsStale}
+                  onClick={() => applySuggestion(aiSuggestions.suggestions.suggestedQuestion)}
+                >
+                  Apply suggestion
+                </button>
+              </div>}
+              {aiSuggestions.suggestions.ambiguityFlags?.length > 0 && <p style={{color: '#ffaa00'}}>
+                Ambiguity note: {aiSuggestions.suggestions.ambiguityFlags.join('; ')}
+              </p>}
+              {aiSuggestions.suggestions.suggestedSources?.length > 0 && <p>
+                Sources: {aiSuggestions.suggestions.suggestedSources.join(', ')}
+              </p>}
             </div>}
-            {aiSuggestions.suggestions.ambiguityFlags?.length > 0 && <p style={{color: '#ffaa00'}}>
-              Ambiguity note: {aiSuggestions.suggestions.ambiguityFlags.join('; ')}
-            </p>}
-            {aiSuggestions.suggestions.suggestedSources?.length > 0 && <p>
-              Sources: {aiSuggestions.suggestions.suggestedSources.join(', ')}
-            </p>}
           </div>}
         </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
