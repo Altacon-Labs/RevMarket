@@ -13,6 +13,7 @@
     "service"
   ],
   "scripts": {
+    "lint": "eslint . --ext .js,.mjs,.jsx",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
     "test:browser": "node --experimental-sqlite scripts/browser-e2e.mjs",
     "backend": "node --experimental-sqlite backend/server.mjs",
@@ -30,5 +31,10 @@
     "resolve": "npm run resolve --workspace service",
     "demo": "node scripts/demo.mjs",
     "evidence:export": "node scripts/export-evidence.mjs"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.1",
+    "eslint": "^9.39.1",
+    "globals": "^16.5.0"
   }
 }
