@@ -53,6 +53,7 @@ export default function MarketDetailPage({
   });
   const [retryCount, setRetryCount] = useState(0);
   const requestSeq = useRef(0);
+  const liveStateRef = useRef({amount, side, market: null, position: null});
 
   useEffect(() => {
     setSide(parseMarketSide(location.search));
@@ -68,6 +69,8 @@ export default function MarketDetailPage({
         ? directState.position
         : null
     : null;
+  liveStateRef.current = {amount, side, market, position};
+  const getLiveRequest = () => ({marketId: liveStateRef.current.market?.id, market: liveStateRef.current.market, position: liveStateRef.current.position, side: liveStateRef.current.side, amount: liveStateRef.current.amount});
 
   useEffect(() => {
     if (!parsedId.valid) {
@@ -308,7 +311,7 @@ export default function MarketDetailPage({
                 You hold <strong>{position.side === 0 ? 'YES' : 'NO'}</strong> with {formatAmount(position.amount)} XLM staked.
               </div>
             ) : canPredict && isUserConnected ? (
-              <form className="detail-trade-form" onSubmit={event => {event.preventDefault(); onPredict(market.id, side, amount);}}>
+              <form className="detail-trade-form" onSubmit={event => {event.preventDefault(); onPredict(market.id, side, amount, {market, position, getLiveRequest});}}>
                 <div className="trade-outcome yes-outcome">
                   <span>YES pool share</span><strong>{yesShare === null ? '—' : `${yesShare.toFixed(2)}%`}</strong>
                 </div>
@@ -342,10 +345,10 @@ export default function MarketDetailPage({
               <p className="preview-note">This market is not accepting new positions.</p>
             )}
             {market.status === 0 && closed && !timedOut && (
-              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id)}>Request resolution</button>
+              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
             )}
             {canClaim && (
-              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => onClaim(market.id)}>
+              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
                 Claim {market.status === 2 ? 'payout' : 'refund'}
               </button>
             )}

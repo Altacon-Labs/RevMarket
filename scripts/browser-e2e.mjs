@@ -64,6 +64,11 @@ async function navigate(page, path) {
   }, path);
 }
 
+async function confirmTransactionPreview(page) {
+  await page.getByTestId('transaction-preview').waitFor();
+  await page.getByRole('button', {name: 'Confirm and sign in Freighter'}).click();
+}
+
 async function switchWallet(page, address) {
   if (new URL(page.url()).pathname !== '/settings') {
     await page.getByRole('button', {name: 'Settings'}).click();
@@ -157,6 +162,29 @@ try {
       });
     }
     const positions = new Map();
+    const preparedPreviews = new Map();
+    let preparedSequence = 0;
+    function applyFixtureWrite(source, method, args = []) {
+      const id = Number((method === 'predict' || method === 'claim' ? args?.[1] : args?.[0])?.u32?.() ?? 1);
+      const market = markets.get(id);
+      if (!market) throw new Error('Unknown fixture market');
+      if (method === 'predict') {
+        const side = Number(args?.[2]?.u32?.() ?? 0);
+        positions.set(`${source}:${id}`, {amount: 10_000_000n, side, claimed: false});
+        if (side === 0) market.yes_pool += 10_000_000n;
+        else market.no_pool += 10_000_000n;
+      } else if (method === 'request') {
+        market.status = 1;
+      } else if (method === 'claim') {
+        const position = positions.get(`${source}:${id}`);
+        if (!position || position.claimed) throw new Error('No unclaimed fixture position');
+        position.claimed = true;
+        position.amount = 0n;
+      } else {
+        throw new Error(`Unexpected fixture write: ${method}`);
+      }
+      return {hash: `fixture-${method}-${id}-${Date.now()}`};
+    }
     const state = {
       wallet: {
         address: initialWallet,
@@ -199,27 +227,24 @@ try {
           throw new Error(`Unexpected fixture read: ${method}`);
         },
         async deploymentToken() { return 'fixture-token'; },
+        async previewTransaction(source, method, args = []) {
+          const hash = (++preparedSequence).toString(16).padStart(64, '0');
+          preparedPreviews.set(hash, {source, method, args});
+          return {xdr: 'deterministic-fixture-xdr', hash, fee: 10_000n, sequence: '1', networkPassphrase: 'Test SDF Network ; September 2015', method};
+        },
+        async signPreview(prepared, sign) {
+          await sign(prepared.xdr, prepared.networkPassphrase);
+          return prepared.xdr;
+        },
+        async writePrepared(signedXdr, hash) {
+          const record = preparedPreviews.get(hash);
+          if (!record) throw new Error('Unknown prepared fixture transaction');
+          preparedPreviews.delete(hash);
+          return applyFixtureWrite(record.source, record.method, record.args);
+        },
         async write(source, sign, method, args = []) {
           await sign('deterministic-fixture-xdr', 'Test SDF Network ; September 2015');
-          const id = Number((method === 'predict' || method === 'claim' ? args?.[1] : args?.[0])?.u32?.() ?? 1);
-          const market = markets.get(id);
-          if (!market) throw new Error('Unknown fixture market');
-          if (method === 'predict') {
-            const side = Number(args?.[2]?.u32?.() ?? 0);
-            positions.set(`${source}:${id}`, {amount: 10_000_000n, side, claimed: false});
-            if (side === 0) market.yes_pool += 10_000_000n;
-            else market.no_pool += 10_000_000n;
-          } else if (method === 'request') {
-            market.status = 1;
-          } else if (method === 'claim') {
-            const position = positions.get(`${source}:${id}`);
-            if (!position || position.claimed) throw new Error('No unclaimed fixture position');
-            position.claimed = true;
-            position.amount = 0n;
-          } else {
-            throw new Error(`Unexpected fixture write: ${method}`);
-          }
-          return {hash: `fixture-${method}-${id}-${Date.now()}`};
+          return applyFixtureWrite(source, method, args);
         },
       },
       advanceClose(id) {
@@ -328,12 +353,15 @@ try {
   const firstCard = page.locator('.market-card').filter({hasText: 'Will browser fixture market settle YES?'});
   await firstCard.getByRole('button', {name: 'YES'}).click();
   await page.getByRole('button', {name: 'Confirm position'}).click();
+  await confirmTransactionPreview(page);
   await page.getByText(/Confirmed: fixture-predict-1/).waitFor();
 
   await page.evaluate(() => window.__REVMARKET_E2E__.advanceClose(1));
   await page.getByRole('button', {name: 'My positions'}).click();
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.getByRole('button', {name: 'Request'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-request-1/).waitFor();
   await page.evaluate(() => window.__REVMARKET_E2E__.resolve(1));
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
 
@@ -395,20 +423,28 @@ try {
   await page.getByRole('button', {name: 'My positions'}).click();
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.getByRole('button', {name: 'Claim'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-claim-1/).waitFor();
 
   // Timeout refund path.
   await navigate(page, '/event/will-browser-fixture-timeout-refund-work#2');
   await page.getByRole('button', {name: 'Confirm position'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-predict-2/).waitFor();
   await page.evaluate(() => window.__REVMARKET_E2E__.advanceDeadline(2));
   await page.getByRole('button', {name: 'My positions'}).click();
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.getByRole('button', {name: 'Claim'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-claim-2/).waitFor();
 
   // Wallet rejection must remain visible and must not create a position.
   await navigate(page, '/event/will-browser-fixture-reject-a-wallet-signature#3');
   await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.rejectNextSign = true; });
   await page.getByRole('button', {name: 'Confirm position'}).click();
+  await confirmTransactionPreview(page);
   await page.locator('.status-message').getByText(/Wallet signature declined/).waitFor();
+  await page.getByRole('button', {name: 'Cancel'}).click();
 
   // A reviewer API outage is surfaced as an error rather than a false successful refresh.
   await switchWallet(page, admin.publicKey());
