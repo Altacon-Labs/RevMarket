@@ -68,6 +68,30 @@ export function createClient({rpcUrl, contractId, networkPassphrase = Networks.T
       if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) throw new Error(`Read ${method} failed: ${sim.error || 'no result'}`);
       return scValToNative(sim.result.retval);
     },
+    async previewTransaction(source, method, args = []) {
+      const account = await server.getAccount(source);
+      const tx = build(account, method, args);
+      const prepared = await server.prepareTransaction(tx);
+      if (BigInt(prepared.fee) > maxFee) throw new Error('Estimated transaction fee exceeds 1 XLM limit');
+      const hash = Array.from(prepared.hash(), byte => byte.toString(16).padStart(2, '0')).join('');
+      return {
+        xdr: prepared.toXDR(),
+        hash,
+        fee: BigInt(prepared.fee),
+        sequence: account.sequenceNumber(),
+        networkPassphrase,
+        method,
+      };
+    },
+    async signPreview(prepared, sign) {
+      if (!prepared || typeof prepared.xdr !== 'string' || !/^[0-9a-f]{64}$/.test(prepared.hash || '')) {
+        throw new Error('A prepared transaction preview is required before signing');
+      }
+      const signed = await sign(prepared.xdr, networkPassphrase);
+      const signedHash = Array.from(TransactionBuilder.fromXDR(signed, networkPassphrase).hash(), byte => byte.toString(16).padStart(2, '0')).join('');
+      if (signedHash !== prepared.hash) throw new Error('Signed transaction does not match the confirmed preview');
+      return signed;
+    },
     async write(source, sign, method, args = []) {
       const prepared = await this.prepare(source, sign, method, args);
       for (let i = 0; i < maxPolls; i++) {
