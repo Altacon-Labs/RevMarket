@@ -23,6 +23,7 @@ import InfoPage from './components/InfoPage.jsx';
 import NotFoundPage from './components/NotFoundPage.jsx';
 import ActivityPage from './components/ActivityPage.jsx';
 import PublicationIntentPage from './components/PublicationIntentPage.jsx';
+import GuidanceChecklist from './components/GuidanceChecklist.jsx';
 import TransactionPreviewDialog from './components/TransactionPreviewDialog.jsx';
 
 const env = import.meta.env;
@@ -530,6 +531,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
           </div>
         )}
         {message && <p className="status-message" role="status">{message}</p>}
+        {location.pathname.startsWith('/markets') && <GuidanceChecklist key={address || 'anonymous'} address={address} />}
         <Routes>
           <Route path="/" element={<Navigate to="/markets" replace />} />
           <Route path="/markets" element={<><div className="page-heading"><div><p className="eyebrow">PREDICTION MARKETS</p><h1>Prediction markets</h1></div></div><MarketGrid {...marketProps} showLiveRow /></>} />
