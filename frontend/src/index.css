@@ -4291,3 +4291,142 @@ a {
   background: var(--red-soft);
   color: var(--text);
 }
+
+.guidance-panel,
+.guidance-reopen {
+  margin: 0 0 16px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.guidance-reopen {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.guidance-reopen p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.guidance-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.guidance-heading h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+
+.guidance-heading p:not(.eyebrow) {
+  max-width: 760px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.guidance-list {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.guidance-step {
+  position: relative;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--surface-raised);
+}
+
+.guidance-step.is-checked {
+  border-color: #244b3a;
+  background: rgba(40, 200, 129, .06);
+}
+
+.guidance-step>input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  opacity: 0;
+}
+
+.guidance-step>input:focus-visible+label {
+  outline: 2px solid var(--blue);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+.guidance-step label {
+  display: flex;
+  align-items: start;
+  gap: 12px;
+  cursor: pointer;
+}
+
+.guidance-step-index {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 24px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--blue);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.guidance-step.is-checked .guidance-step-index {
+  border-color: #205438;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.guidance-step-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.guidance-step-copy strong {
+  font-size: 12px;
+}
+
+.guidance-step-copy>span {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.guidance-step-link {
+  color: #83c8ff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.guidance-step-link:hover {
+  color: var(--blue-hover);
+}
+
+.guidance-progress {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.guidance-panel .form-error {
+  margin-top: 8px;
+}
