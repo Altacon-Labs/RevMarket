@@ -1,6 +1,7 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 import {getDraft, listDrafts} from '../lib/backend.mjs';
+import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
 
 const STATUS_LABELS = {
   draft: 'Draft',
@@ -24,6 +25,8 @@ function formatDate(epochSeconds) {
 }
 
 export default function MyDraftsPanel({onSelectDraft, onClose}) {
+  const dialogRef = useRef(null);
+  useAccessibleDialog({isOpen: true, busy: false, onClose, containerRef: dialogRef});
   const [drafts, setDrafts] = useState(null);
   const [loadError, setLoadError] = useState('');
   const [loadingId, setLoadingId] = useState(null);
@@ -61,6 +64,8 @@ export default function MyDraftsPanel({onSelectDraft, onClose}) {
   return (
     <div className="dialog-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="dialog-panel"
         role="dialog"
         aria-modal="true"

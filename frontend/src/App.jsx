@@ -516,21 +516,32 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} />
       <main className="main-content">
         {authenticated && !address && !promptDismissed && (
-          <div className="wallet-prompt-banner" role="region" aria-label="Connect wallet notice">
+          <div
+            className="wallet-prompt-banner"
+            role="region"
+            aria-labelledby="wallet-prompt-title"
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setPromptDismissed(true);
+                setMessage('Connect Freighter notice dismissed.');
+              }
+            }}
+          >
             <div className="wallet-prompt-content">
               <div className="wallet-prompt-icon"><PhosphorIcon name="wallet" size={20} /></div>
               <div className="wallet-prompt-text">
-                <strong>Connect Freighter to trade on Stellar</strong>
+                <h2 id="wallet-prompt-title">Connect Freighter to trade on Stellar</h2>
                 <p>You are signed in. Connect your Freighter extension wallet to place predictions and manage positions.</p>
               </div>
             </div>
             <div className="wallet-prompt-actions">
               <button className="button button-primary" disabled={busy} onClick={() => runAction(connectWallet)}>Connect Freighter</button>
-              <button className="button button-quiet" aria-label="Dismiss banner" onClick={() => setPromptDismissed(true)}>Dismiss</button>
+              <button className="button button-quiet" aria-label="Dismiss banner" onClick={() => {setPromptDismissed(true); setMessage('Connect Freighter notice dismissed.');}}>Dismiss</button>
             </div>
           </div>
         )}
-        {message && <p className="status-message" role="status">{message}</p>}
+        {message && <p className="status-message" role="status" aria-live="polite" aria-atomic="true">{message}</p>}
         {location.pathname.startsWith('/markets') && <GuidanceChecklist key={address || 'anonymous'} address={address} />}
         <Routes>
           <Route path="/" element={<Navigate to="/markets" replace />} />
