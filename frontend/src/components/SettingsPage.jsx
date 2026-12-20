@@ -8,6 +8,7 @@ import {
   isAdminAuthorizedForWallet,
   partitionReviewers,
 } from '../lib/admin-settings.mjs';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
 const shortAddress = address => formatShortAddress(address, 8, 6);
@@ -185,6 +186,7 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
       </div>
       <div className="settings-detail-row"><span>Session wallet</span><strong>{address ? shortAddress(address) : 'Connect a Freighter wallet first'}</strong></div>
       <button className="button button-secondary" disabled={!address || sessionBusy} onClick={checkBackendSession}>{sessionBusy ? 'Checking session…' : sessionState.status === 'signed-in' ? 'Check backend session' : 'Check or sign in'}</button>
+      <SessionOnboardingHelp feature="session" />
       {sessionState.message && <p className={sessionState.status === 'error' || sessionState.status === 'unavailable' ? 'form-error' : 'form-note'} role={sessionState.status === 'error' || sessionState.status === 'unavailable' ? 'alert' : 'status'}>{sessionState.message}</p>}
     </section>
     <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">NETWORK</p><h2>Stellar Testnet</h2><p>Market creation and positions use the configured Soroban contract.</p></div><span className="settings-state is-active">Testnet</span></div><div className="settings-detail-row"><span>RPC host</span><strong>{rpcHost}</strong></div><div className="settings-detail-row"><span>Contract</span><strong>{contractId || 'Not configured'}</strong></div><div className="settings-detail-row"><span>Market status</span><strong>{contractId ? 'Reading from contract' : 'Read-only: no contract configured'}</strong></div></section>
@@ -205,6 +207,7 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
       >
         {adminState.verifying ? 'Verifying wallet…' : isAuthorized ? 'Refresh admin access' : 'Verify super-admin access'}
       </button>
+      <SessionOnboardingHelp feature="admin" />
       {adminState.message && (
         <p className={adminMessageIsAlert ? 'form-error' : 'form-note'} role={adminMessageIsAlert ? 'alert' : 'status'}>
           {adminState.message}

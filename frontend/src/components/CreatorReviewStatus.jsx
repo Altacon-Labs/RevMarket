@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {getDraft, getOwnedDrafts} from '../lib/backend.mjs';
 import {latestDecision} from '../lib/review-workflow.mjs';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 
 const DECISION_LABELS = {
   changes_requested: 'Changes requested',
@@ -58,6 +59,7 @@ export default function CreatorReviewStatus() {
         <div><h2>Review decisions</h2><p>Decision, reason, revision and approval expiry from the server.</p></div>
         <button className="button button-quiet" disabled={busy} onClick={load}>Refresh</button>
       </div>
+      <SessionOnboardingHelp feature="drafts" />
       {notice && <p className="form-note" role="status">{notice}</p>}
       <div style={{display: 'grid', gap: '8px'}}>
         {rows.filter(row => row.decision).map(row => (

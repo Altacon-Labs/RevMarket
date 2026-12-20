@@ -1,5 +1,6 @@
 import {useEffect, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import {getCurrentSession, getDraft, getReviewQueue, submitReview} from '../lib/backend.mjs';
 import {
   buildReviewPayload,
@@ -150,6 +151,8 @@ export default function ReviewerQueuePage() {
         <div><p className="eyebrow">REVIEW WORKSPACE</p><h1>Reviewer queue</h1></div>
         <button className="button button-quiet" disabled={busy} onClick={loadQueue}>Refresh</button>
       </div>
+
+      <SessionOnboardingHelp feature="review" />
 
       {error && <p className="form-error" role="alert">{error}</p>}
       {success && <p className="status-message" role="status">{success}</p>}

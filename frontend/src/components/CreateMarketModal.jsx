@@ -1,5 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import AiSuggestionDiff from './AiSuggestionDiff.jsx';
 import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
@@ -1285,6 +1286,7 @@ export default function CreateMarketModal({
         </label>
         <label>Market artwork <span className="field-optional">{kind === 'event' ? 'Required for event markets' : 'Optional · price markets show the token mark'}</span><input name="imageFile" type="file" accept="image/jpeg,image/png,image/webp" required={kind === 'event'} /></label>
         <p className="form-note">Artwork uploads are pinned by the backend; a signed Freighter session may be requested. Signing in does not submit the form: review it and select Create again to continue. Only the image CID is stored on-chain.</p>
+        <SessionOnboardingHelp feature="drafts" />
         <label>Resolution details / Description <span className="field-optional">Optional</span>
           <textarea name="description" rows="3" value={draftForm.description || ''} onChange={event => updateDraftField('description', event.target.value)} placeholder="Explain the resolution source, criteria, and evidence rules..." style={{width: '100%', resize: 'vertical'}} />
         </label>
