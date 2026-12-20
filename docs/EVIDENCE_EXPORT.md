@@ -83,7 +83,7 @@ Digest match verifies these bytes against the recorded commitment; it does not v
 
 ## Limitations
 
-- Evidence remains operator-held. If the worker's file is lost, it cannot be recovered from chain; only the digest is on chain.
+- Evidence remains operator-held. If the worker's file is lost, it cannot be recovered from chain; only the digest is on chain. See [EVIDENCE_RETENTION_BACKUP.md](EVIDENCE_RETENTION_BACKUP.md) for retention, backup, restore drill (`npm run evidence:drill`), and deletion procedures.
 - Hard links inside the evidence root are treated as regular files. Keep the root writable only by the worker account.
 - Hard links require the output directory to be on a filesystem that supports them (NTFS, ext4, APFS and similar). FAT/exFAT drives and some network shares fail with `LINK_FAILED`; export to a local disk first and copy the file from there.
 - Only top-level keys and v1 field types are validated. The content of each observation is exported as recorded, since it is part of the committed bytes.
