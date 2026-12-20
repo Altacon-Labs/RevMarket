@@ -4,6 +4,17 @@
 
 const SECONDS_PER_DAY = 86400;
 
+export async function fetchRulesDigest(draftId, apiBase = '/api') {
+  const res = await fetch(`${apiBase}/drafts/${draftId}/rules-digest`, {
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody.error || `Failed to fetch rules digest (${res.status})`);
+  }
+  return res.json();
+}
+
 export function toUtcInput(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) return '';
   return new Date(seconds * 1000).toISOString().slice(0, 16);

@@ -18,6 +18,7 @@ import {
   updateDraft,
   withdrawDraft,
 } from '../lib/backend.mjs';
+import {fetchRulesDigest} from '../lib/draft-workflow.mjs';
 import {
   buildDraftPayload,
   defaultCloseInput,
@@ -224,6 +225,9 @@ export default function CreateMarketModal({
   // ---- Draft / AI state ----
   const [error, setError] = useState('');
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
+  const [rulesDigest, setRulesDigest] = useState(null);
+  const [rulesDigestLoading, setRulesDigestLoading] = useState(false);
+  const [rulesDigestError, setRulesDigestError] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState(null);
   const [aiError, setAiError] = useState(null);
@@ -266,6 +270,7 @@ export default function CreateMarketModal({
     setCategory(config.initialDraft?.category || 'Crypto');
     setSelectedCollateral(initialCollateral);
     setSavedRevision(config.initialDraft || null);
+    await fetchRulesDigestFromBackend();
     setSavedDraft(config.initialDraft ? {
       ...config.initialDraft,
       draftId: config.initialDraft.id ?? config.initialDraft.draftId,
@@ -826,6 +831,20 @@ export default function CreateMarketModal({
     }
   }
 
+  async function fetchRulesDigestFromBackend() {
+    if (!savedDraft) return;
+    setRulesDigestLoading(true);
+    setRulesDigestError('');
+    try {
+      const data = await fetchRulesDigest(savedDraft.draftId);
+      setRulesDigest(data.rulesDigest);
+      setRulesDigestLoading(false);
+    } catch (err) {
+      setRulesDigestError(err.message || 'Failed to fetch rules digest');
+      setRulesDigestLoading(false);
+    }
+  }
+
   async function submitForReview() {
     const timingErrors = validateDraftTiming({
       tradingClose: draftPayload.tradingClose,
@@ -1217,6 +1236,14 @@ export default function CreateMarketModal({
             </label>
           </div>
         </fieldset>
+
+        {rulesDigest && (
+          <div className="form-note" aria-label="Canonical rules preview" style={{padding: '12px 14px', border: '1px solid rgba(54, 152, 244, 0.24)', borderRadius: '10px', margin: '12px 0', background: 'rgba(54, 152, 244, 0.03)'}}>
+            <p className="form-note" style={{margin: '0 0 8px', fontSize: '12px', color: '#83c8ff'}}>Canonical Rules Digest (SHA-256)</p>
+            <code style={{wordBreak: 'break-all', fontSize: '11px', color: '#d7dce0'}}>{rulesDigest}</code>
+            <p className="form-note" style={{margin: '4px 0 0', fontSize: '11px', color: '#9aa7b1'}}>This digest is computed from the persisted revision using RFC 8785 canonical JSON. Editing the draft after this preview will invalidate the rules and require a new review before submission.</p>
+          </div>
+        )}
 
         <DraftReviewSummary
           status={savedDraft?.status}
