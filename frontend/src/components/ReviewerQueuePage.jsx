@@ -37,6 +37,7 @@ export default function ReviewerQueuePage() {
   const [decision, setDecision] = useState('');
   const [reason, setReason] = useState('');
   const [expiryInput, setExpiryInput] = useState('');
+  const [conflictDisclosure, setConflictDisclosure] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -89,6 +90,7 @@ export default function ReviewerQueuePage() {
       setDecision('');
       setReason('');
       setExpiryInput('');
+      setConflictDisclosure('');
     } catch (err) {
       setSelected(null);
       setError(decisionErrorFeedback(err));
@@ -102,7 +104,7 @@ export default function ReviewerQueuePage() {
     if (!selected) return;
     let payload;
     try {
-      payload = buildReviewPayload({decision, reason, expiryInput, expectedRevisionId: selected.revision.id});
+      payload = buildReviewPayload({decision, reason, expiryInput, expectedRevisionId: selected.revision.id, conflictDisclosure});
     } catch (err) {
       setError(err.message);
       return;
@@ -179,10 +181,19 @@ export default function ReviewerQueuePage() {
               <label>Reason
                 <textarea rows="3" value={reason} onChange={event => setReason(event.target.value)} disabled={!availability.canDecide || busy} style={{width: '100%', resize: 'vertical'}} placeholder="Explain the decision for the creator." />
               </label>
+              <label>Conflict-of-interest disclosure
+                <select value={conflictDisclosure} onChange={event => setConflictDisclosure(event.target.value)} disabled={!availability.canDecide || busy} required>
+                  <option value="">Choose an attestation…</option>
+                  <option value="no_known_conflict">I have no known conflict to disclose</option>
+                  <option value="conflict_disclosed">I have a conflict of interest to disclose</option>
+                </select>
+              </label>
+              <p className="form-note" role="note">This is the reviewer’s self-attestation, not an on-chain verification. Wallet addresses identify accounts; different addresses do not prove independence.</p>
+              {conflictDisclosure === 'conflict_disclosed' && <p className="form-note" role="status">Conflict disclosed. This records your statement for transparency; it does not verify independence or replace a maintainer’s review.</p>}
               {decision === 'approved' && <label>Approval expiry (UTC)
                 <input type="datetime-local" value={expiryInput} onChange={event => setExpiryInput(event.target.value)} disabled={!availability.canDecide || busy} />
               </label>}
-              <button className="button button-primary" disabled={!availability.canDecide || busy || !decision}>
+              <button className="button button-primary" disabled={!availability.canDecide || busy || !decision || !conflictDisclosure}>
                 {busy ? 'Saving…' : 'Submit decision'}
               </button>
             </form>

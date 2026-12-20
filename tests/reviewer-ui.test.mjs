@@ -118,7 +118,7 @@ test('exact revision, reason and expiry are stored and visible to the creator af
   const decision = await s.f.call(`/drafts/${draftId}/review`, {
     method: 'POST',
     cookie: s.cr,
-    body: {decision: 'approved', reason: 'Rules are unambiguous', expiry: 5000, expectedRevisionId},
+    body: {decision: 'approved', reason: 'Rules are unambiguous', expiry: 5000, expectedRevisionId, conflictDisclosure: 'conflict_disclosed'},
   });
   assert.equal(decision.status, 200);
   assert.equal(decision.body.expiry, 5000);
@@ -129,6 +129,42 @@ test('exact revision, reason and expiry are stored and visible to the creator af
   assert.equal(creatorView.body.reviews[0].reason, 'Rules are unambiguous');
   assert.equal(creatorView.body.reviews[0].revisionId, expectedRevisionId);
   assert.equal(creatorView.body.reviews[0].expiry, 5000);
+  assert.equal(creatorView.body.reviews[0].conflictDisclosure, 'conflict_disclosed');
+});
+
+test('a reviewer must explicitly disclose conflict status when submitting a decision', async t => {
+  const s = await scenario(t);
+  const draftId = await submittedDraft(s.f, s.cc);
+  const expectedRevisionId = await revisionId(s.f, draftId, s.cr);
+  const invalid = await s.f.call(`/drafts/${draftId}/review`, {
+    method: 'POST', cookie: s.cr,
+    body: {decision: 'approved', expectedRevisionId, conflictDisclosure: 'maybe'},
+  });
+  assert.equal(invalid.status, 400);
+  assert.match(invalid.body.error, /Conflict disclosure/);
+  const saved = await s.f.call(`/drafts/${draftId}/review`, {
+    method: 'POST', cookie: s.cr,
+    body: {decision: 'rejected', expectedRevisionId, conflictDisclosure: 'no_known_conflict'},
+  });
+  assert.equal(saved.status, 200);
+  const detail = await s.f.call(`/drafts/${draftId}`, {cookie: s.cc});
+  assert.equal(detail.body.reviews[0].conflictDisclosure, 'no_known_conflict');
+});
+
+test('reviewers cannot review their own drafts even when their wallet is allowlisted', async t => {
+  const s = await scenario(t);
+  assert.equal((await s.f.call('/admin/reviewers', {
+    method: 'POST', cookie: s.ca, body: {wallet: s.creator.publicKey(), action: 'add'},
+  })).status, 200);
+  const draftId = await submittedDraft(s.f, s.cc);
+  const expectedRevisionId = await revisionId(s.f, draftId, s.cc);
+  const result = await s.f.call(`/drafts/${draftId}/review`, {
+    method: 'POST', cookie: s.cc,
+    body: {decision: 'approved', expectedRevisionId, conflictDisclosure: 'no_known_conflict'},
+  });
+  assert.equal(result.status, 403);
+  assert.match(result.body.error, /own drafts/);
+  assert.equal(s.f.db.prepare('SELECT COUNT(*) AS n FROM review_decisions WHERE draft_id=?').get(draftId).n, 0);
 });
 
 test('stale revision, already-decided draft, revoked reviewer and expired session all fail without success', async t => {
@@ -201,6 +237,8 @@ test('reviewer route and exact-revision controls are wired into the app', () => 
   assert.match(page, /expectedRevisionId: selected\.revision\.id/);
   assert.match(page, /submitReview\(selected\.draft\.id, payload\)/);
   assert.match(page, /decisionErrorFeedback\(err\)/);
+  assert.match(page, /different addresses do not prove independence/i);
+  assert.match(page, /conflictDisclosure/);
   assert.match(page, /const result = await submitReview\(selected\.draft\.id, payload\);[\s\S]*?setSuccess\(/);
   assert.match(page, /catch \(err\) \{\s*setError\(decisionErrorFeedback\(err\)\);\s*\}/);
   assert.match(backendLib, /if \(expiry !== undefined\) body\.expiry = expiry/);

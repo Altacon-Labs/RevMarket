@@ -38,18 +38,21 @@ test('decision payload pins the exact revision and only sends future approval ex
     decision: 'changes_requested',
     reason: '  Add a source  ',
     expectedRevisionId: 17,
-  }, 1000), {decision: 'changes_requested', reason: 'Add a source', expectedRevisionId: 17});
+    conflictDisclosure: 'no_known_conflict',
+  }, 1000), {decision: 'changes_requested', reason: 'Add a source', expectedRevisionId: 17, conflictDisclosure: 'no_known_conflict'});
 
   assert.deepEqual(buildReviewPayload({
     decision: 'approved',
     reason: 'ok',
     expiryInput: '2026-12-01T10:30',
     expectedRevisionId: 18,
-  }, 1000), {decision: 'approved', reason: 'ok', expectedRevisionId: 18, expiry: 1796121000});
+    conflictDisclosure: 'conflict_disclosed',
+  }, 1000), {decision: 'approved', reason: 'ok', expectedRevisionId: 18, conflictDisclosure: 'conflict_disclosed', expiry: 1796121000});
 
   assert.throws(() => buildReviewPayload({decision: 'approved', expiryInput: '2026-12-01T10:30', expectedRevisionId: 18}, 1796121001), /UTC time in the future/);
   assert.throws(() => buildReviewPayload({decision: 'approved', expiryInput: 'bad', expectedRevisionId: 18}), /UTC time in the future/);
   assert.throws(() => buildReviewPayload({decision: 'approved', expiryInput: '2026-12-01T10:30'}), /saved revision/);
+  assert.throws(() => buildReviewPayload({decision: 'rejected', expectedRevisionId: 19}), /conflict-of-interest attestation/);
 });
 
 test('latest decision exposes reason, revision and approval expiry to the creator', () => {
@@ -58,11 +61,13 @@ test('latest decision exposes reason, revision and approval expiry to the creato
     reason: 'Rules are clear',
     revisionId: 9,
     reviewerWallet: 'G_REVIEWER',
+    conflictDisclosure: 'conflict_disclosed',
     expiry: 1796121000,
   }]);
   assert.equal(decision.decision, 'approved');
   assert.equal(decision.reason, 'Rules are clear');
   assert.equal(decision.revisionId, 9);
+  assert.equal(decision.conflictDisclosure, 'conflict_disclosed');
   assert.equal(decision.expiryLabel, '2026-12-01 10:30 UTC');
   assert.equal(parseUtcSeconds('2026-02-30T10:30'), null);
   assert.equal(formatUtcSeconds(1796121000), '2026-12-01 10:30 UTC');
