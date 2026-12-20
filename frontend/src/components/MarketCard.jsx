@@ -2,6 +2,7 @@ import {useEffect, useState} from 'react';
 import {useNavigate} from 'react-router-dom';
 import {formatAmount} from '../../../shared/amount.mjs';
 import MarketAvatar from './MarketAvatar.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import {marketPath} from '../lib/market-path.mjs';
 
 function relativeTime(nowSeconds, timestamp) {
@@ -87,7 +88,7 @@ export default function MarketCard({market, position, now, previewMode, variant 
 
         <h2 title={displayQuestion}>{displayQuestion}</h2>
 
-        <p className="market-close">Closes {new Date(Number(market.closes_at) * 1000).toLocaleString()}</p>
+        <p className="market-close"><TimestampContext value={market.closes_at} inline prefix="Closes " /></p>
       </div>
 
       {isLive && (

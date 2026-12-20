@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import {getCurrentSession, getDraft, getReviewQueue, submitReview} from '../lib/backend.mjs';
 import {
   buildReviewPayload,
@@ -23,9 +24,9 @@ function RevisionRules({revision}) {
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>NO rule: </dt><dd style={{display: 'inline', margin: 0}}>{rules.noRule || 'Missing'}</dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Sources: </dt><dd style={{display: 'inline', margin: 0}}>{rules.sources.length ? rules.sources.join(' · ') : 'Missing'}</dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Unavailable data: </dt><dd style={{display: 'inline', margin: 0}}>{rules.unavailableDataRule || 'Missing'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Trading close: </dt><dd style={{display: 'inline', margin: 0}}>{rules.tradingClose}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Observation: </dt><dd style={{display: 'inline', margin: 0}}>{rules.observationTime}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Resolution deadline: </dt><dd style={{display: 'inline', margin: 0}}>{rules.resolutionDeadline}</dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Trading close: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={revision.tradingClose} /></dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Observation: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={revision.observationTime} /></dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Resolution deadline: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={revision.resolutionDeadline} /></dd></div>
       </dl>
     </section>
   );
