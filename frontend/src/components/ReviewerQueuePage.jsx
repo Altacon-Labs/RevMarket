@@ -41,9 +41,12 @@ export default function ReviewerQueuePage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [queueNotice, setQueueNotice] = useState('');
+  const [queueLoading, setQueueLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState('pending');
 
   async function loadQueue() {
     setBusy(true);
+    setQueueLoading(true);
     setError('');
     let nextSession = null;
     try {
@@ -58,18 +61,20 @@ export default function ReviewerQueuePage() {
       setQueue([]);
       setQueueNotice('Your session can view markets but does not have reviewer queue access.');
       setBusy(false);
+      setQueueLoading(false);
       return;
     }
 
     try {
       const rows = await getReviewQueue();
       setQueue(rows);
-      setQueueNotice(rows.length ? '' : 'No submitted drafts are waiting for review.');
+      setQueueNotice('');
     } catch (err) {
       setQueue([]);
       setError(decisionErrorFeedback(err));
     } finally {
       setBusy(false);
+      setQueueLoading(false);
     }
   }
 
@@ -128,6 +133,16 @@ export default function ReviewerQueuePage() {
   }
 
   const availability = decisionAvailability(session, selected?.draft || {});
+  const filteredQueue = queue.filter(item => (
+    statusFilter === 'all' ||
+    (statusFilter === 'pending' ? item.status === 'submitted' : item.status === statusFilter)
+  ));
+  const statusLabel = status => ({
+    submitted: 'Pending',
+    changes_requested: 'Changes requested',
+    rejected: 'Rejected',
+    approved: 'Approved',
+  }[status] || status);
 
   return (
     <>
@@ -142,12 +157,31 @@ export default function ReviewerQueuePage() {
       <div className="activity-layout">
         <section className="workspace-panel" aria-label="Submitted draft queue">
           <div className="panel-heading"><div><h2>Submitted drafts</h2><p>Open a saved revision before deciding.</p></div></div>
-          {queueNotice && <p className="form-note" role="status">{queueNotice}</p>}
+          <label style={{display: 'flex', alignItems: 'center', gap: '8px', margin: '12px 0'}}>
+            <span>Filter status</span>
+            <select aria-label="Filter reviewer queue by status" value={statusFilter} onChange={event => setStatusFilter(event.target.value)}>
+              <option value="pending">Pending</option>
+              <option value="changes_requested">Changes requested</option>
+              <option value="rejected">Rejected</option>
+              <option value="approved">Approved</option>
+              <option value="all">All statuses</option>
+            </select>
+          </label>
+          {queueLoading && <p className="form-note" role="status">Loading reviewer queue…</p>}
+          {!queueLoading && queueNotice && <p className="form-note" role="status">{queueNotice}</p>}
+          {!queueLoading && !queueNotice && filteredQueue.length === 0 && (
+            <p className="form-note" role="status">
+              {queue.length === 0 ? 'No drafts are available in the reviewer queue.' : 'No ' + (statusFilter === 'pending' ? 'pending' : statusLabel(statusFilter).toLowerCase()) + ' drafts in the reviewer queue.'}
+            </p>
+          )}
           <div style={{display: 'grid', gap: '8px'}}>
-            {queue.map(item => (
+            {filteredQueue.map(item => (
               <div key={item.id} className="form-note" style={{display: 'grid', gap: '6px', padding: '10px 12px'}}>
                 <strong style={{color: '#f2f4f6'}}>#{item.id} · {item.question || 'Untitled draft'}</strong>
-                <p className="form-note" style={{margin: 0}}>Revision #{item.revisionNumber || '?'} · {item.ownerWallet} · {formatUtcSeconds(item.updatedAt)}</p>
+                <p className="form-note" style={{margin: 0}}>
+                  <span className="status-pill">{statusLabel(item.status)}</span>
+                  {' · '}Revision #{item.revisionNumber || '?'} · {item.ownerWallet} · {formatUtcSeconds(item.updatedAt)}
+                </p>
                 <button
                   type="button"
                   className="button button-secondary"

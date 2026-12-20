@@ -885,12 +885,12 @@ export function createApi(options={}){
           return send(200,{intent});
         }
       }
-      // GET /api/review-queue — list submitted drafts (reviewer or super-admin only)
+      // GET /api/review-queue — list reviewable and previously decided drafts (reviewer or super-admin only)
       if(route==='GET /api/review-queue'){
         const wallet=session(req);
         const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
         if(!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Active reviewer or super-admin role required');
-        const rows=db.prepare("SELECT d.id,d.owner_wallet AS ownerWallet,d.origin,d.status,d.created_at AS createdAt,d.updated_at AS updatedAt,r.question,r.revision_number AS revisionNumber,r.content_hash AS contentHash FROM drafts d LEFT JOIN draft_revisions r ON r.id=d.current_revision_id WHERE d.status='submitted' ORDER BY d.updated_at ASC LIMIT 100").all();
+        const rows=db.prepare("SELECT d.id,d.owner_wallet AS ownerWallet,d.origin,d.status,d.created_at AS createdAt,d.updated_at AS updatedAt,r.question,r.revision_number AS revisionNumber,r.content_hash AS contentHash FROM drafts d LEFT JOIN draft_revisions r ON r.id=d.current_revision_id WHERE d.status IN ('submitted','changes_requested','rejected','approved') ORDER BY d.updated_at ASC,d.id ASC LIMIT 100").all();
         return send(200,{queue:rows});
       }
       if(route==='DELETE /api/me'){
