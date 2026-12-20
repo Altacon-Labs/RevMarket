@@ -344,8 +344,16 @@ export default function CreateMarketModal({
     ...draftForm,
     question,
     category,
+    kind,
     tradingClose: closes,
     collateral: selectedCollateral,
+    metadata: {
+      ...((savedRevision?.metadata && typeof savedRevision.metadata === 'object') ? savedRevision.metadata : {}),
+      ...((draftForm.metadata && typeof draftForm.metadata === 'object') ? draftForm.metadata : {}),
+      kind,
+      description: (draftForm.description || '').trim(),
+    },
+    origin: 'manual',
   };
   const draftAvailability = getDraftActionAvailability(savedDraft?.status);
   const {payload: draftPayload} = buildDraftPayload(draftValues, {
@@ -362,24 +370,30 @@ export default function CreateMarketModal({
 
   // Build the draft body from the current form state.
   function buildDraftData() {
-    const tradingCloseMs = closesAt ? new Date(closesAt).getTime() : 0;
+    const tradingCloseMs = closes ? new Date(closes).getTime() : 0;
     const tradingClose = tradingCloseMs > 0 ? Math.floor(tradingCloseMs / 1000) : Math.floor(Date.now() / 1000) + 86400 * 7;
-    const sourceList = sources
+    const sourceList = String(draftForm.sources || '')
       .split('\n')
       .map(s => s.trim())
       .filter(Boolean);
+    const metadata = {
+      ...((savedRevision?.metadata && typeof savedRevision.metadata === 'object') ? savedRevision.metadata : {}),
+      ...((draftForm.metadata && typeof draftForm.metadata === 'object') ? draftForm.metadata : {}),
+      kind,
+      description: (draftForm.description || '').trim(),
+    };
     return {
       question: question.trim(),
       category,
       tradingClose,
-      yesRule: yesRule.trim(),
-      noRule: noRule.trim(),
-      equalityRule: equalityRule.trim(),
+      yesRule: String(draftForm.yesRule || '').trim(),
+      noRule: String(draftForm.noRule || '').trim(),
+      equalityRule: String(draftForm.equalityRule || '').trim(),
       sources: sourceList,
-      fallbackRule: fallbackRule.trim(),
-      unavailableDataRule: unavailableDataRule.trim(),
+      fallbackRule: String(draftForm.fallbackRule || '').trim(),
+      unavailableDataRule: String(draftForm.unavailableDataRule || '').trim(),
       collateral: selectedCollateral,
-      metadata: {kind},
+      metadata,
     };
   }
 
@@ -817,10 +831,11 @@ export default function CreateMarketModal({
       const restored = formFromDraftRevision(revision);
       setQuestion(restored.question);
       setCategory(restored.category || 'Crypto');
+      setKind(restored.kind || restored.metadata?.kind || kind);
       setCloses(restored.tradingClose || defaultCloseInput());
       setDraftForm(restored);
       setSelectedCollateral(revision.collateral || selectedCollateral);
-      setSavedRevision(revision);
+      setSavedRevision({...revision, metadata: restored.metadata || revision.metadata});
       setSavedDraft({
         draftId: result.draft.id,
         revisionId: revision.id,
