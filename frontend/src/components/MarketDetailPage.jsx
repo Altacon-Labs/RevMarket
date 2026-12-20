@@ -7,6 +7,7 @@ import {fetchPriceCandles} from '../lib/market-data.mjs';
 import MarketAvatar from './MarketAvatar.jsx';
 import MiniChart from './MiniChart.jsx';
 import SettlementEvidence from './SettlementEvidence.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
 const chartRanges = {
@@ -242,7 +243,7 @@ export default function MarketDetailPage({
             <p className="detail-meta">
               <span className="status-pill">{status}</span>
               <span>Total Volume: <strong>{formatAmount(totalPool)} XLM</strong></span>
-              <span>Closes {new Date(Number(market.closes_at) * 1000).toLocaleString()}</span>
+              <span><TimestampContext value={market.closes_at} inline prefix="Closes " /></span>
             </p>
           </div>
         </div>
