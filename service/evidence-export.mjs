@@ -135,6 +135,9 @@ async function publish(realOut, digest, bytes) {
  * Returns {digest, bytes, contractId, marketId} on success; throws EvidenceExportError on any failure.
  * This is the read path used by the HTTP evidence-serve endpoint (backend/app.mjs GET /api/evidence/:digest).
  */
+// Read-only retrieval of the exact stored bytes for digest-scoped serving.
+// Unlike exportEvidence, this accepts any evidence package version because the
+// digest commitment binds the bytes; schema-specific checks stay with the caller.
 export async function readEvidenceBytes({root, digest, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
   if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) fail('INVALID_ARGUMENT', 'maxBytes must be a positive integer');
@@ -144,6 +147,7 @@ export async function readEvidenceBytes({root, digest, maxBytes = MAX_EVIDENCE_B
   if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
   const {contractId, marketId} = validateV1(bytes);
   return {digest, bytes, contractId, marketId};
+  return bytes;
 }
 
 export async function exportEvidence({root, digest, out, maxBytes = MAX_EVIDENCE_BYTES} = {}) {

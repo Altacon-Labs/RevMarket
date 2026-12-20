@@ -4251,6 +4251,16 @@ a {
   padding-top: 12px;
 }
 
+.evidence-download {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.evidence-download .button {
+  min-height: 44px;
+}
+
 .evidence-file {
   display: grid;
   gap: 8px;
