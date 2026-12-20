@@ -130,6 +130,22 @@ async function publish(realOut, digest, bytes) {
   }
 }
 
+/**
+ * Read and verify evidence bytes from the configured store without writing anywhere.
+ * Returns {digest, bytes, contractId, marketId} on success; throws EvidenceExportError on any failure.
+ * This is the read path used by the HTTP evidence-serve endpoint (backend/app.mjs GET /api/evidence/:digest).
+ */
+export async function readEvidenceBytes({root, digest, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) fail('INVALID_ARGUMENT', 'maxBytes must be a positive integer');
+  const realRoot = await resolveDirectory(root, 'Evidence root', 'ROOT_NOT_FOUND', 'ROOT_NOT_DIRECTORY');
+  const bytes = await readCandidate(realRoot, digest, maxBytes);
+  const actual = sha256(bytes);
+  if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
+  const {contractId, marketId} = validateV1(bytes);
+  return {digest, bytes, contractId, marketId};
+}
+
 export async function exportEvidence({root, digest, out, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
   // 1. Validate the identifier before any filesystem access.
   if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');

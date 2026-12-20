@@ -235,7 +235,15 @@ export function resolveBackendConfig(env = process.env, options = {}) {
     }
   }
 
-  // 10. Any caller-specified additional required variables
+  // 10. EVIDENCE_ROOT (optional; enables GET /api/evidence/:digest when set)
+  let evidenceRoot = null;
+  if (env.EVIDENCE_ROOT !== undefined && String(env.EVIDENCE_ROOT).trim() !== '') {
+    const rawEvidenceRoot = String(env.EVIDENCE_ROOT).trim();
+    if (rawEvidenceRoot.includes('\0')) invalid.push('EVIDENCE_ROOT');
+    else evidenceRoot = resolve(rawEvidenceRoot);
+  }
+
+  // 11. Any caller-specified additional required variables
   if (Array.isArray(options.required)) {
     for (const varName of options.required) {
       if (typeof varName === 'string' && varName) {
@@ -265,6 +273,7 @@ export function resolveBackendConfig(env = process.env, options = {}) {
     aiEnabled,
     aiConfig,
     shutdownTimeoutMs,
+    evidenceRoot,
   };
 }
 

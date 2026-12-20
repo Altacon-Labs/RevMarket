@@ -15,6 +15,7 @@ import {
   RateLimitError,
   createScopedRateLimiter,
 } from './limiter.mjs';
+import {EvidenceExportError,readEvidenceBytes} from '../service/evidence-export.mjs';
 
 const cookieName='revmarket_session';
 const maxImageBytes=5*1024*1024;
@@ -383,6 +384,7 @@ export function createApi(options={}){
     getAiSuggestionsFn=null,
     contractId=undefined,
     staleAfterSeconds=DEFAULT_STALE_AFTER_SECONDS,
+    evidenceRoot=null,
   }=options;
   const origin=new URL(appOrigin);
   if(origin.origin!==appOrigin || origin.username || origin.password || !['http:','https:'].includes(origin.protocol))throw new Error('APP_ORIGIN must be an exact HTTP(S) origin');
@@ -615,24 +617,24 @@ export function createApi(options={}){
             ...inspectRevisionCanonicalRules(r),
           }));
           const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
-
-          // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
-          if(req.method==='GET'&&subPath==='rules-digest'){
-            const wallet=session(req);
-            const draft=db.prepare('SELECT id,owner_wallet AS ownerWallet FROM drafts WHERE id=?').get(draftId);
-            if(!draft)throw new ApiError(404,'Draft not found');
-            const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
-            if(draft.ownerWallet!==wallet&&!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Access denied');
-            const revisions=db.prepare('SELECT id,revision_number,question,category,metadata_json,trading_close,observation_time,resolution_deadline,yes_rule,no_rule,equality_rule,sources_json,fallback_rule,unavailable_data_rule,collateral,fee_bps,resolver,policy_version,implementation_version,content_hash FROM draft_revisions WHERE draft_id=? ORDER BY revision_number DESC').all(draftId);
-            const latest=revisions[0];
-            if(!latest)throw new ApiError(404,'No revisions found for this draft');
-            const payload=buildRulesV1Input(Object.assign({}, latest, {sources_json: latest.sources_json || '[]'}));
-            const rulesDigest=buildRulesDigestFromPayload(payload);
-            if(rulesDigest.error)throw new ApiError(500,rulesDigest.error);
-            return send(200,{rulesDigest:rulesDigest.digest, rulesVersion:rulesDigest.version, rulesJson:rulesDigest.json});
-          }
-
-          // PUT /api/drafts/:id — update (creates new revision, invalidates approval)
+          return send(200,{draft,revisions,reviews});
+        }
+        // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
+        if(req.method==='GET'&&subPath==='rules-digest'){
+          const wallet=session(req);
+          const draft=db.prepare('SELECT id,owner_wallet AS ownerWallet FROM drafts WHERE id=?').get(draftId);
+          if(!draft)throw new ApiError(404,'Draft not found');
+          const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
+          if(draft.ownerWallet!==wallet&&!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Access denied');
+          const revisions=db.prepare('SELECT id,revision_number,question,category,metadata_json,trading_close,observation_time,resolution_deadline,yes_rule,no_rule,equality_rule,sources_json,fallback_rule,unavailable_data_rule,collateral,fee_bps,resolver,policy_version,implementation_version,content_hash FROM draft_revisions WHERE draft_id=? ORDER BY revision_number DESC').all(draftId);
+          const latest=revisions[0];
+          if(!latest)throw new ApiError(404,'No revisions found for this draft');
+          const payload=buildRulesV1Input(Object.assign({}, latest, {sources_json: latest.sources_json || '[]'}));
+          const rulesDigest=buildRulesDigestFromPayload(payload);
+          if(rulesDigest.error)throw new ApiError(500,rulesDigest.error);
+          return send(200,{rulesDigest:rulesDigest.digest, rulesVersion:rulesDigest.version, rulesJson:rulesDigest.json});
+        }
+        // PUT /api/drafts/:id — update (creates new revision, invalidates approval)
         if(req.method==='PUT'&&!subPath){
           const wallet=session(req);
           const body=await bodyOf(req);object(body,[...draftFields,'expectedRevisionId']);
@@ -898,6 +900,30 @@ export function createApi(options={}){
         db.exec('BEGIN IMMEDIATE');
         try{db.prepare('DELETE FROM challenges WHERE wallet=?').run(wallet);db.prepare('DELETE FROM users WHERE wallet=?').run(wallet);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
         return send(200,{deleted:true,onChainDataUnchanged:true},{'Set-Cookie':cookie('',0)});
+      }
+      // GET /api/evidence/:digest — serve validated evidence bytes from the configured store
+      if(req.method==='GET'&&/^\/api\/evidence\/[0-9a-f]{64}$/.test(url.pathname)){
+        if(!evidenceRoot)throw new ApiError(404,'Evidence store is not configured');
+        const digest=url.pathname.slice('/api/evidence/'.length);
+        let result;
+        try{
+          result=await readEvidenceBytes({root:evidenceRoot,digest});
+        }catch(e){
+          if(e instanceof EvidenceExportError){
+            if(e.code==='EVIDENCE_NOT_FOUND')throw new ApiError(404,'Evidence not found');
+            if(e.code==='INVALID_DIGEST'||e.code==='INVALID_ARGUMENT')throw new ApiError(400,'Evidence request invalid: '+e.code);
+            // Tampered file, oversized file, symlink, schema mismatch: refuse to serve but do not echo internal detail
+            throw new ApiError(422,'Evidence failed integrity or schema check');
+          }
+          throw e;
+        }
+        const evidenceHeaders={...headers,'Content-Type':'application/json; charset=utf-8','Content-Length':String(result.bytes.length),'Cache-Control':'no-store'};
+        res.writeHead(200,evidenceHeaders);
+        return res.end(result.bytes);
+      }
+      // GET /api/evidence/:digest with wrong-case or malformed digest
+      if(req.method==='GET'&&/^\/api\/evidence\//.test(url.pathname)){
+        throw new ApiError(400,'Digest must be exactly 64 lowercase hexadecimal characters');
       }
       throw new ApiError(404,'Endpoint not found');
     }catch(e){
