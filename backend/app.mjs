@@ -5,6 +5,7 @@ import {RULES_SCHEMA,encodeRulesV1} from '../shared/rules-digest.mjs';
 import {File} from 'node:buffer';
 import {Keypair,Networks,StrKey} from '@stellar/stellar-sdk';
 import {DEFAULT_STALE_AFTER_SECONDS,queryVerifiedWalletActivity,validateVerifiedActivityConfig} from './verified-activity.mjs';
+import {EvidenceExportError,MAX_EVIDENCE_BYTES,readEvidenceBytes} from '../service/evidence-export.mjs';
 import {
   DEFAULT_AI_RATE_LIMIT,
   DEFAULT_AUTH_RATE_LIMIT,
@@ -383,6 +384,7 @@ export function createApi(options={}){
     getAiSuggestionsFn=null,
     contractId=undefined,
     staleAfterSeconds=DEFAULT_STALE_AFTER_SECONDS,
+    evidenceDir='',
   }=options;
   const origin=new URL(appOrigin);
   if(origin.origin!==appOrigin || origin.username || origin.password || !['http:','https:'].includes(origin.protocol))throw new Error('APP_ORIGIN must be an exact HTTP(S) origin');
@@ -615,8 +617,9 @@ export function createApi(options={}){
             ...inspectRevisionCanonicalRules(r),
           }));
           const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
-
-          // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
+          return send(200,{draft,revisions,reviews});
+        }
+        // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
           if(req.method==='GET'&&subPath==='rules-digest'){
             const wallet=session(req);
             const draft=db.prepare('SELECT id,owner_wallet AS ownerWallet FROM drafts WHERE id=?').get(draftId);
@@ -898,6 +901,34 @@ export function createApi(options={}){
         db.exec('BEGIN IMMEDIATE');
         try{db.prepare('DELETE FROM challenges WHERE wallet=?').run(wallet);db.prepare('DELETE FROM users WHERE wallet=?').run(wallet);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
         return send(200,{deleted:true,onChainDataUnchanged:true},{'Set-Cookie':cookie('',0)});
+      }
+      // GET /api/evidence/:digest — digest-scoped read-only download of exact stored evidence bytes.
+      if(url.pathname.startsWith('/api/evidence/')&&(req.method==='GET'||req.method==='HEAD')){
+        const evidenceDigest=url.pathname.slice('/api/evidence/'.length);
+        if(!/^[0-9a-f]{64}$/.test(evidenceDigest))throw new ApiError(400,'Evidence digest must be exactly 64 lowercase hexadecimal characters',{code:'INVALID_DIGEST'});
+        if(!evidenceDir)throw new ApiError(503,'Evidence storage is not configured',{code:'EVIDENCE_STORE_UNCONFIGURED'});
+        let bytes;
+        try{
+          bytes=await readEvidenceBytes({root:evidenceDir,digest:evidenceDigest,maxBytes:MAX_EVIDENCE_BYTES});
+        }catch(e){
+          if(!(e instanceof EvidenceExportError))throw e;
+          const status=e.code==='EVIDENCE_NOT_FOUND'?404
+            :e.code==='TOO_LARGE'?413
+            :['ROOT_NOT_FOUND','ROOT_NOT_DIRECTORY'].includes(e.code)?503
+            :e.code==='INVALID_DIGEST'?400
+            :422;
+          throw new ApiError(status,e.message,{code:e.code});
+        }
+        res.writeHead(200,{
+          ...headers,...rateHeaders,
+          'Content-Type':'application/json; charset=utf-8',
+          'Content-Disposition':`attachment; filename="${evidenceDigest}.json"`,
+          'Content-Length':String(bytes.length),
+          'Cache-Control':'no-store',
+        });
+        if(req.method==='HEAD')res.end();
+        else res.end(bytes);
+        return;
       }
       throw new ApiError(404,'Endpoint not found');
     }catch(e){
