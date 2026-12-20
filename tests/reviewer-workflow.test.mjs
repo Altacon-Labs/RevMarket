@@ -102,5 +102,6 @@ test('revision diff reports changed, added, removed and empty values', () => {
   assert.equal(changes.find(change => change.field === 'yesRule').before, 'Old rule');
   assert.match(changes.find(change => change.field === 'metadataJson').after, /<script>/);
   assert.deepEqual(diffRevisions({question: 'Same'}, {question: 'Same'}), []);
+  assert.deepEqual(diffRevisions({metadataJson: '{}'}, {metadataJson: '[]'}), []);
   assert.deepEqual(diffRevisions(null, {question: 'First'}), []);
 });

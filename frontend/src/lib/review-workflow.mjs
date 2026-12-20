@@ -198,7 +198,8 @@ export function diffRevisions(previousRevision, currentRevision) {
     const after = revisionValue(currentRevision, field);
     const beforeHasValue = hasRevisionValue(before);
     const afterHasValue = hasRevisionValue(after);
-    if (JSON.stringify(stableRevisionValue(before)) === JSON.stringify(stableRevisionValue(after))) return [];
+    if ((!beforeHasValue && !afterHasValue) ||
+      JSON.stringify(stableRevisionValue(before)) === JSON.stringify(stableRevisionValue(after))) return [];
     const kind = !beforeHasValue && afterHasValue ? 'added'
       : beforeHasValue && !afterHasValue ? 'removed' : 'changed';
     return [{field, label, kind, before: displayRevisionValue(before), after: displayRevisionValue(after)}];
