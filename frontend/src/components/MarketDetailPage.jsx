@@ -1,6 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {formatAmount} from '../../../shared/amount.mjs';
+import ListingModerationControls from './ListingModerationControls.jsx';
+import {WITHDRAWAL_VS_MODERATION_COPY, getListingModerationFromMap} from '../../../shared/lifecycle-moderation.mjs';
 import {estimateLegacyPayout, parseStakeUnits} from '../lib/pool-math.mjs';
 import {loadMarketDetail, parseMarketId, parseMarketSide} from '../lib/market-path.mjs';
 import {fetchPriceCandles} from '../lib/market-data.mjs';
@@ -33,6 +35,12 @@ export default function MarketDetailPage({
   onPredict,
   onClaim,
   onRequest,
+  moderation = null,
+  moderations = [],
+  moderationEnabled = false,
+  moderationReady = false,
+  isListingAdmin = false,
+  onModerationChanged,
 }) {
   const location = useLocation();
   const parsedId = parseMarketId(location.hash);
@@ -228,12 +236,38 @@ export default function MarketDetailPage({
   const isUserConnected = Boolean(address);
   const isUserSignedIn = Boolean(authenticated);
   const canPlaceOrder = isUserConnected || isUserSignedIn;
+  const activeModeration = moderation || getListingModerationFromMap(market.id, moderations);
+  const isModeratedHidden = activeModeration?.status === 'hidden';
 
   return (
     <div className="market-detail-page">
-      <Link className="back-link" to="/markets">
+      <Link className="back-link" to="/markets" state={isModeratedHidden ? {listingExit: {marketId: market.id, reason: activeModeration.reason}} : null}>
         <PhosphorIcon name="arrowLeft" size={14} /> All markets
       </Link>
+      {isModeratedHidden && (
+        <section
+          role="region"
+          aria-labelledby="moderation-notice-title"
+          data-testid="listing-moderation-notice"
+          className="form-note"
+          style={{display: 'grid', gap: '6px', padding: '12px 14px', marginBottom: '16px', borderColor: '#f5a623'}}
+        >
+          <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap'}}>
+            <strong id="moderation-notice-title" style={{color: '#ffd180'}}>
+              Hidden from discovery (moderation)
+            </strong>
+            <Link className="button button-secondary" to="/markets" state={{listingExit: {marketId: market.id, reason: activeModeration.reason}}}>Exit to markets</Link>
+          </div>
+          <p className="form-note" style={{margin: 0}}>
+            <strong>Reason:</strong> {activeModeration.reason}
+          </p>
+          <p className="form-note" style={{margin: 0}}>
+            {WITHDRAWAL_VS_MODERATION_COPY.moderationSummary} {WITHDRAWAL_VS_MODERATION_COPY.claimsUnaffected}
+          </p>
+        </section>
+      )}
+      {moderationEnabled && moderationReady && isListingAdmin && <ListingModerationControls key={market.id} marketId={market.id} contractId={contractId} hidden={isModeratedHidden} onChanged={onModerationChanged} />}
+      {moderationEnabled && !moderationReady && <p role="status" className="status-message">Listing moderation status is unavailable. Direct market access remains available.</p>}
       <header className="detail-heading">
         <div className="detail-title-group">
           <MarketAvatar market={market} size="large" />

@@ -856,6 +856,28 @@ export async function withdrawDraft(draftId) {
   return await api(`/drafts/${draftId}/withdraw`, {method: 'POST', body: {}});
 }
 
+export async function listModeratedListings({contractId, includeRestored = false, signal} = {}) {
+  const query = new URLSearchParams({contractId});
+  if (includeRestored) query.set('includeRestored', 'true');
+  const result = await api('/moderations?' + query, {signal});
+  if (!result || result.contractId !== contractId || result.network !== 'testnet' || !Array.isArray(result.moderations) ||
+    result.moderations.some(row => !Number.isSafeInteger(row.marketId) || row.marketId < 0 || row.marketId > 4294967295 ||
+      !['hidden', 'restored'].includes(row.status) || typeof row.reason !== 'string' || !row.reason.trim())) {
+    throw new Error('Moderation list returned an invalid scope or response.');
+  }
+  return result.moderations;
+}
+
+export async function getListingModeration(marketId, {contractId, signal} = {}) {
+  const result = await api('/moderations/' + marketId + '?' + new URLSearchParams({contractId}), {signal});
+  if (!result || result.contractId !== contractId) throw new Error('Moderation lookup returned an invalid scope.');
+  return result.moderation ?? null;
+}
+
+export async function setListingModeration({contractId, marketId, status, reason}, {signal} = {}) {
+  return api('/admin/moderations', {method: 'POST', body: {contractId, marketId, status, reason}, signal});
+}
+
 export async function getReviewQueue({signal} = {}) {
   const result = await api('/review-queue', {signal});
   if (!result || !Array.isArray(result.queue)) {
