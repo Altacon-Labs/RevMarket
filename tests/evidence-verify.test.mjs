@@ -5,8 +5,10 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {
+  FACTUAL_CORRECTNESS_NOTE,
   MAX_EVIDENCE_BYTES,
   bytesToHex,
+  classifyEvidenceStatus,
   digestOfMarket,
   verifyEvidenceBytes,
 } from '../frontend/src/lib/evidence-verify.mjs';
@@ -103,4 +105,116 @@ test('missing and all-zero on-chain digests cannot verify any file', async () =>
   const bytes = await fixtureBytes();
   assert.equal((await verify(bytes, marketWith(null))).status, 'missing-digest');
   assert.equal((await verify(bytes, marketWith(new Uint8Array(32)))).status, 'zero-digest');
+});
+
+test('classifyEvidenceStatus reports not-published for pending, refundable, missing, and all-zero evidence and never marks them verified', () => {
+  const forgedOk = {status: 'ok', digest: FIXTURE_DIGEST};
+
+  const pending = classifyEvidenceStatus({
+    market: marketWith(bytesFromHex(FIXTURE_DIGEST), {status: 0}),
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: forgedOk,
+  });
+  assert.equal(pending.state, 'not-published');
+  assert.equal(pending.verified, false);
+  assert.equal(pending.reason, 'pending-settlement');
+  assert.equal(pending.byteIntegrity, 'unavailable');
+  assert.equal(pending.factualCorrectness, 'not-verified');
+
+  const refundable = classifyEvidenceStatus({
+    market: marketWith(null, {status: 3}),
+    contractId: FIXTURE_CONTRACT,
+    refundable: true,
+    verificationResult: forgedOk,
+  });
+  assert.equal(refundable.state, 'not-published');
+  assert.equal(refundable.verified, false);
+  assert.equal(refundable.reason, 'refund-path');
+
+  const missing = classifyEvidenceStatus({
+    market: marketWith(null),
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: forgedOk,
+  });
+  assert.equal(missing.state, 'not-published');
+  assert.equal(missing.verified, false);
+  assert.equal(missing.reason, 'missing-digest');
+  assert.equal(missing.binding.digest, null);
+  assert.equal(missing.binding.bound, false);
+
+  const zero = classifyEvidenceStatus({
+    market: marketWith(new Uint8Array(32)),
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: forgedOk,
+  });
+  assert.equal(zero.state, 'not-published');
+  assert.equal(zero.verified, false);
+  assert.equal(zero.reason, 'zero-digest');
+  assert.equal(zero.binding.digest, null);
+});
+
+test('classifyEvidenceStatus distinguishes available, locally-verifiable, and mismatched states with market/digest binding', async () => {
+  const market = marketWith(bytesFromHex(FIXTURE_DIGEST));
+
+  const available = classifyEvidenceStatus({market, contractId: FIXTURE_CONTRACT});
+  assert.equal(available.state, 'available');
+  assert.equal(available.verified, false);
+  assert.equal(available.byteIntegrity, 'unchecked');
+  assert.equal(available.factualCorrectness, 'not-verified');
+  assert.deepEqual(available.binding, {
+    marketId: 0,
+    contractId: FIXTURE_CONTRACT,
+    digest: FIXTURE_DIGEST,
+    bound: false,
+  });
+
+  const okResult = await verify(await fixtureBytes(), market);
+  const locallyVerifiable = classifyEvidenceStatus({
+    market,
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: okResult,
+  });
+  assert.equal(locallyVerifiable.state, 'locally-verifiable');
+  assert.equal(locallyVerifiable.verified, true);
+  assert.equal(locallyVerifiable.byteIntegrity, 'verified');
+  assert.equal(locallyVerifiable.factualCorrectness, 'not-verified');
+  assert.equal(locallyVerifiable.factualNote, FACTUAL_CORRECTNESS_NOTE);
+  assert.equal(locallyVerifiable.binding.bound, true);
+  assert.equal(locallyVerifiable.binding.digest, FIXTURE_DIGEST);
+
+  const tampered = await fixtureBytes();
+  tampered[0] ^= 0x01;
+  const integrityResult = await verify(tampered, market);
+  const integrityMismatch = classifyEvidenceStatus({
+    market,
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: integrityResult,
+  });
+  assert.equal(integrityMismatch.state, 'mismatched');
+  assert.equal(integrityMismatch.verified, false);
+  assert.equal(integrityMismatch.reason, 'integrity-mismatch');
+  assert.equal(integrityMismatch.byteIntegrity, 'mismatched');
+  assert.equal(integrityMismatch.binding.bound, false);
+
+  const bindingResult = await verify(await fixtureBytes(), {...market, id: 7});
+  const bindingMismatch = classifyEvidenceStatus({
+    market: {...market, id: 7},
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: bindingResult,
+  });
+  assert.equal(bindingMismatch.state, 'mismatched');
+  assert.equal(bindingMismatch.verified, false);
+  assert.equal(bindingMismatch.reason, 'binding-mismatch');
+  assert.equal(bindingMismatch.mismatchField, 'marketId');
+  assert.equal(bindingMismatch.byteIntegrity, 'verified');
+  assert.equal(bindingMismatch.binding.bound, false);
+
+  const staleDigestMismatch = classifyEvidenceStatus({
+    market,
+    contractId: FIXTURE_CONTRACT,
+    verificationResult: {status: 'ok', digest: 'f'.repeat(64)},
+  });
+  assert.equal(staleDigestMismatch.state, 'mismatched');
+  assert.equal(staleDigestMismatch.verified, false);
+  assert.equal(staleDigestMismatch.reason, 'digest-binding-mismatch');
 });

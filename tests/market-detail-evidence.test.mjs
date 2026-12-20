@@ -138,3 +138,60 @@ test('empty market detail keeps the empty pool state instead of inventing a 50 p
   assert.match(html, />—</);
   assert.doesNotMatch(html, /50\.00%/);
 });
+
+test('SettlementEvidence renders available, locally-verifiable, mismatched, and not-published states separately from outcome', async t => {
+  const server = await createServer({
+    root: frontendRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: {middlewareMode: true},
+  });
+  t.after(() => server.close());
+
+  const {default: SettlementEvidence} = await server.ssrLoadModule('/src/components/SettlementEvidence.jsx');
+
+  const availableHtml = renderToStaticMarkup(
+    React.createElement(SettlementEvidence, {
+      market: settledMarket(),
+      contractId: FIXTURE_CONTRACT,
+    }),
+  );
+  assert.match(availableHtml, /data-testid="evidence-status"/);
+  assert.match(availableHtml, /data-evidence-state="available"/);
+  assert.match(availableHtml, /Evidence verification status \(separate from outcome\)/);
+  assert.match(availableHtml, /Market #996/);
+  assert.match(availableHtml, /Not verified by digest/);
+
+  const verifiedHtml = renderToStaticMarkup(
+    React.createElement(SettlementEvidence, {
+      market: settledMarket(),
+      contractId: FIXTURE_CONTRACT,
+      initialVerificationResult: {status: 'ok', digest: FIXTURE_DIGEST, bytes: 713, closesAt: 1793201196, observations: []},
+    }),
+  );
+  assert.match(verifiedHtml, /data-evidence-state="locally-verifiable"/);
+  assert.match(verifiedHtml, /Locally verifiable/);
+  assert.match(verifiedHtml, /bound/);
+  assert.match(verifiedHtml, /Not verified by digest/);
+
+  const mismatchedHtml = renderToStaticMarkup(
+    React.createElement(SettlementEvidence, {
+      market: settledMarket(),
+      contractId: FIXTURE_CONTRACT,
+      initialVerificationResult: {status: 'integrity', expected: FIXTURE_DIGEST, actual: 'a'.repeat(64)},
+    }),
+  );
+  assert.match(mismatchedHtml, /data-evidence-state="mismatched"/);
+  assert.match(mismatchedHtml, /Mismatched/);
+
+  const missingHtml = renderToStaticMarkup(
+    React.createElement(SettlementEvidence, {
+      market: {...settledMarket(), evidence: null},
+      contractId: FIXTURE_CONTRACT,
+      initialVerificationResult: {status: 'ok', digest: FIXTURE_DIGEST},
+    }),
+  );
+  assert.match(missingHtml, /data-evidence-state="not-published"/);
+  assert.match(missingHtml, /Not published/);
+  assert.doesNotMatch(missingHtml, /data-evidence-state="locally-verifiable"/);
+});

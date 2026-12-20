@@ -133,3 +133,203 @@ export async function verifyEvidenceBytes({bytes, market, contractId, maxBytes =
     })),
   };
 }
+
+export const FACTUAL_CORRECTNESS_NOTE =
+  'Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.';
+
+/**
+ * Classify settlement evidence availability and verification status separately from outcome state.
+ *
+ * Returns one of four explicit states:
+ *   - `not-published`: no on-chain evidence digest is published (pending, refundable, missing, or all-zero)
+ *   - `available`: a non-zero on-chain digest is published and ready for local verification
+ *   - `locally-verifiable`: a local file passed SHA-256 byte integrity and market/digest binding checks
+ *   - `mismatched`: a local file failed byte integrity, market/digest binding, or v1 schema validation
+ *
+ * Missing or all-zero evidence is never marked verified.
+ */
+export function classifyEvidenceStatus({market, contractId = null, refundable = false, verificationResult = null} = {}) {
+  const digest = digestOfMarket(market);
+  const marketId = Number.isFinite(Number(market?.id)) ? Number(market.id) : null;
+  const normalizedContractId = typeof contractId === 'string' && contractId.trim() !== '' ? contractId.trim() : null;
+  const settled = market?.status === 2 && !refundable;
+
+  const baseBinding = {
+    marketId,
+    contractId: normalizedContractId,
+    digest: digest.state === 'available' ? digest.hex : null,
+    bound: false,
+  };
+
+  if (!market) {
+    return {
+      state: 'not-published',
+      label: 'Not published',
+      verified: false,
+      reason: 'missing-market',
+      summary: 'No market record is available, so settlement evidence is not published.',
+      binding: baseBinding,
+      byteIntegrity: 'unavailable',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (refundable && market.status !== 2) {
+    return {
+      state: 'not-published',
+      label: 'Not published',
+      verified: false,
+      reason: 'refund-path',
+      summary: 'This market is on the refund path; settlement evidence is not published or required.',
+      binding: baseBinding,
+      byteIntegrity: 'unavailable',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (!settled) {
+    return {
+      state: 'not-published',
+      label: 'Not published',
+      verified: false,
+      reason: 'pending-settlement',
+      summary: 'Settlement evidence is not published yet because the market has not settled.',
+      binding: baseBinding,
+      byteIntegrity: 'unavailable',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (digest.state === 'missing') {
+    return {
+      state: 'not-published',
+      label: 'Not published',
+      verified: false,
+      reason: 'missing-digest',
+      summary: 'No on-chain evidence digest is published for this settled market; missing evidence cannot be verified.',
+      binding: baseBinding,
+      byteIntegrity: 'unavailable',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (digest.state === 'zero') {
+    return {
+      state: 'not-published',
+      label: 'Not published',
+      verified: false,
+      reason: 'zero-digest',
+      summary: 'The on-chain digest is an all-zero placeholder; treat this as unpublished evidence that cannot be verified.',
+      binding: baseBinding,
+      byteIntegrity: 'unavailable',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (!verificationResult) {
+    return {
+      state: 'available',
+      label: 'Available',
+      verified: false,
+      reason: 'unverified',
+      summary: 'An on-chain evidence digest is published. Select the exported v1 JSON file to verify byte integrity and market binding locally.',
+      binding: baseBinding,
+      byteIntegrity: 'unchecked',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (verificationResult.status === 'ok') {
+    if (verificationResult.digest !== digest.hex) {
+      return {
+        state: 'mismatched',
+        label: 'Mismatched',
+        verified: false,
+        reason: 'digest-binding-mismatch',
+        summary: 'The verified file digest does not match this market’s recorded on-chain digest.',
+        binding: baseBinding,
+        byteIntegrity: 'mismatched',
+        factualCorrectness: 'not-verified',
+        factualNote: FACTUAL_CORRECTNESS_NOTE,
+      };
+    }
+
+    return {
+      state: 'locally-verifiable',
+      label: 'Locally verifiable',
+      verified: true,
+      reason: 'verified',
+      summary: 'Byte integrity and market/digest binding verified locally. This confirms file bytes match the on-chain commitment, not factual correctness of the outcome.',
+      binding: {
+        ...baseBinding,
+        bound: true,
+      },
+      byteIntegrity: 'verified',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (verificationResult.status === 'integrity') {
+    return {
+      state: 'mismatched',
+      label: 'Mismatched',
+      verified: false,
+      reason: 'integrity-mismatch',
+      summary: 'Selected file bytes do not match the on-chain SHA-256 digest.',
+      binding: baseBinding,
+      byteIntegrity: 'mismatched',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (verificationResult.status === 'binding') {
+    return {
+      state: 'mismatched',
+      label: 'Mismatched',
+      verified: false,
+      reason: 'binding-mismatch',
+      mismatchField: verificationResult.field,
+      summary: `Selected file matches the digest bytes, but its ${verificationResult.field} does not bind to this market.`,
+      binding: baseBinding,
+      byteIntegrity: 'verified',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  if (verificationResult.status === 'malformed' || verificationResult.status === 'not-v1') {
+    return {
+      state: 'mismatched',
+      label: 'Mismatched',
+      verified: false,
+      reason: verificationResult.status === 'malformed' ? 'malformed-json' : 'unsupported-schema',
+      summary: verificationResult.status === 'malformed'
+        ? 'Selected file is not valid UTF-8 JSON and cannot bind to this market.'
+        : 'Selected file is not valid version-1 settlement evidence and cannot bind to this market.',
+      binding: baseBinding,
+      byteIntegrity: 'verified',
+      factualCorrectness: 'not-verified',
+      factualNote: FACTUAL_CORRECTNESS_NOTE,
+    };
+  }
+
+  return {
+    state: 'available',
+    label: 'Available',
+    verified: false,
+    reason: verificationResult.status || 'unverified',
+    summary: 'An on-chain evidence digest is published, but the selected file could not be checked locally.',
+    binding: baseBinding,
+    byteIntegrity: 'unchecked',
+    factualCorrectness: 'not-verified',
+    factualNote: FACTUAL_CORRECTNESS_NOTE,
+  };
+}

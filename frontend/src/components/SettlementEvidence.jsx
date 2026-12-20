@@ -1,5 +1,11 @@
 import {useEffect, useRef, useState} from 'react';
-import {MAX_EVIDENCE_BYTES, digestOfMarket, verifyEvidenceBytes} from '../lib/evidence-verify.mjs';
+import {
+  FACTUAL_CORRECTNESS_NOTE,
+  MAX_EVIDENCE_BYTES,
+  classifyEvidenceStatus,
+  digestOfMarket,
+  verifyEvidenceBytes,
+} from '../lib/evidence-verify.mjs';
 import TimestampContext from './TimestampContext.jsx';
 
 const FIELD_LABELS = {
@@ -8,6 +14,25 @@ const FIELD_LABELS = {
   question: 'question',
   closesAt: 'close time',
 };
+
+const BYTE_INTEGRITY_LABELS = {
+  verified: 'Verified',
+  mismatched: 'Mismatched',
+  unchecked: 'Unchecked',
+  unavailable: 'Unavailable',
+};
+
+function shortDigest(hex) {
+  if (typeof hex !== 'string' || hex.length < 16) return null;
+  return `${hex.slice(0, 8)}…${hex.slice(-8)}`;
+}
+
+function bindingSummary(binding) {
+  const marketPart = binding.marketId != null ? `Market #${binding.marketId}` : 'Market unknown';
+  const digestPart = binding.digest ? `digest ${shortDigest(binding.digest)}` : 'no published digest';
+  const statePart = binding.bound ? 'bound' : 'not verified';
+  return `${marketPart} · ${digestPart} (${statePart})`;
+}
 
 function outcomeText(market, settled, refundable) {
   if (refundable && !settled) return 'Refund path';
@@ -51,21 +76,27 @@ function resultView(result) {
   }
 }
 
-export default function SettlementEvidence({market, contractId, refundable = false}) {
-  const [result, setResult] = useState(null);
+export default function SettlementEvidence({market, contractId, refundable = false, initialVerificationResult = null}) {
+  const [result, setResult] = useState(initialVerificationResult);
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
   const inputRef = useRef(null);
 
   useEffect(() => {
-    setResult(null);
+    setResult(initialVerificationResult);
     setFileName('');
     setBusy(false);
     if (inputRef.current) inputRef.current.value = '';
-  }, [market?.id]);
+  }, [market?.id, initialVerificationResult]);
 
   const digest = digestOfMarket(market);
   const settled = market?.status === 2 && !refundable;
+  const evidenceStatus = classifyEvidenceStatus({
+    market,
+    contractId,
+    refundable,
+    verificationResult: result,
+  });
 
   async function selectFile(event) {
     const file = event.target.files?.[0];
@@ -124,6 +155,35 @@ export default function SettlementEvidence({market, contractId, refundable = fal
         </div>
       </div>
 
+      <div
+        className="evidence-status-card"
+        data-testid="evidence-status"
+        data-evidence-state={evidenceStatus.state}
+        aria-live="polite"
+      >
+        <div className="evidence-status-card__header">
+          <span className="evidence-status-card__title">Evidence verification status (separate from outcome)</span>
+          <strong className={`evidence-status-badge is-${evidenceStatus.state}`}>
+            {evidenceStatus.label}
+          </strong>
+        </div>
+        <p className="settlement-evidence__note">{evidenceStatus.summary}</p>
+        <div className="settlement-evidence__facts">
+          <div>
+            <span>Market / digest binding</span>
+            <strong>{bindingSummary(evidenceStatus.binding)}</strong>
+          </div>
+          <div>
+            <span>Byte integrity</span>
+            <strong>{BYTE_INTEGRITY_LABELS[evidenceStatus.byteIntegrity] || evidenceStatus.byteIntegrity}</strong>
+          </div>
+          <div>
+            <span>Factual correctness</span>
+            <strong>Not verified by digest</strong>
+          </div>
+        </div>
+      </div>
+
       {refundable && !settled && (
         <p className="settlement-evidence__note" role="status">
           This market is refundable after its resolution deadline. The refund path does not require settlement evidence.
@@ -178,7 +238,7 @@ export default function SettlementEvidence({market, contractId, refundable = fal
       )}
 
       <p className="settlement-evidence__disclaimer">
-        Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.
+        {FACTUAL_CORRECTNESS_NOTE}
       </p>
     </section>
   );
