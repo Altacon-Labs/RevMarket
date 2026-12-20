@@ -1,5 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import {
   aiAssistSourceForm,
   buildDraftReviewSummary,
@@ -152,10 +153,21 @@ function FieldError({name, errors}) {
     : null;
 }
 
-function formatUnix(seconds) {
-  const parsed = parseUtcInput(toUtcInput(seconds));
-  if (parsed === null) return 'Not set';
-  return `${toUtcInput(seconds).replace('T', ' ')} UTC`;
+function UtcInputContext({value}) {
+  if (!value) return null;
+  const parsed = parseUtcInput(value);
+  if (parsed === null) {
+    return (
+      <span className="form-error" role="status" style={{display: 'block', marginTop: '4px', fontSize: '12px'}}>
+        Invalid UTC date/time ({value}).
+      </span>
+    );
+  }
+  return (
+    <span className="form-note" style={{display: 'block', marginTop: '4px'}}>
+      <TimestampContext value={parsed} />
+    </span>
+  );
 }
 
 export function DraftReviewSummary({status, revisionNumber, form, availability}) {
@@ -173,9 +185,9 @@ export function DraftReviewSummary({status, revisionNumber, form, availability})
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>YES rule: </dt><dd style={{display: 'inline', margin: 0}}>{form.yesRule || 'Not set'}</dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>NO rule: </dt><dd style={{display: 'inline', margin: 0}}>{form.noRule || 'Not set'}</dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Sources: </dt><dd style={{display: 'inline', margin: 0}}>{sources.length ? sources.join(' · ') : 'Not set'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Trading close: </dt><dd style={{display: 'inline', margin: 0}}>{form.tradingClose ? formatUnix(form.tradingClose) : 'Not set'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Observation: </dt><dd style={{display: 'inline', margin: 0}}>{form.observationTime ? formatUnix(form.observationTime) : 'Not set'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Resolution deadline: </dt><dd style={{display: 'inline', margin: 0}}>{form.resolutionDeadline ? formatUnix(form.resolutionDeadline) : 'Not set'}</dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Trading close: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={form.tradingClose} /></dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Observation: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={form.observationTime} /></dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Resolution deadline: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={form.resolutionDeadline} /></dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Unavailable data: </dt><dd style={{display: 'inline', margin: 0}}>{form.unavailableDataRule || 'Not set'}</dd></div>
       </dl>
       {availability?.reason && <p className="form-note" role="status" style={{margin: '2px 0 0'}}>{availability.reason}</p>}
@@ -1172,6 +1184,7 @@ export default function CreateMarketModal({
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
         <label>Trading close (UTC)
           <input name="closes" type="datetime-local" required value={closes} onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined}));}} aria-invalid={Boolean(fieldErrors.tradingClose)} aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined} />
+          <UtcInputContext value={closes} />
           <FieldError name="tradingClose" errors={fieldErrors} />
         </label>
         <label>Market artwork <span className="field-optional">{kind === 'event' ? 'Required for event markets' : 'Optional · price markets show the token mark'}</span><input name="imageFile" type="file" accept="image/jpeg,image/png,image/webp" required={kind === 'event'} /></label>
@@ -1193,10 +1206,12 @@ export default function CreateMarketModal({
           <div className="form-row">
             <label>Observation time (UTC) <span className="field-optional">Optional</span>
               <input name="observationTime" type="datetime-local" value={draftForm.observationTime || ''} onChange={event => updateDraftField('observationTime', event.target.value)} aria-invalid={Boolean(fieldErrors.observationTime)} aria-describedby={fieldErrors.observationTime ? 'observationTime-error' : undefined} />
+              <UtcInputContext value={draftForm.observationTime} />
               <FieldError name="observationTime" errors={fieldErrors} />
             </label>
             <label>Resolution deadline (UTC)
               <input name="resolutionDeadline" type="datetime-local" value={draftForm.resolutionDeadline || ''} onChange={event => updateDraftField('resolutionDeadline', event.target.value)} aria-invalid={Boolean(fieldErrors.resolutionDeadline)} aria-describedby={fieldErrors.resolutionDeadline ? 'resolutionDeadline-error' : undefined} />
+              <UtcInputContext value={draftForm.resolutionDeadline} />
               <FieldError name="resolutionDeadline" errors={fieldErrors} />
             </label>
           </div>

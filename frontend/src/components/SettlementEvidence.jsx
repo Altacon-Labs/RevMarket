@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {MAX_EVIDENCE_BYTES, digestOfMarket, verifyEvidenceBytes} from '../lib/evidence-verify.mjs';
+import TimestampContext from './TimestampContext.jsx';
 
 const FIELD_LABELS = {
   contractId: 'contract ID',
@@ -108,6 +109,10 @@ export default function SettlementEvidence({market, contractId, refundable = fal
           <strong>{confidenceText(market, settled)}</strong>
         </div>
         <div>
+          <span>Close time</span>
+          <strong><TimestampContext value={market?.closes_at} emptyLabel="Not recorded" /></strong>
+        </div>
+        <div>
           <span>On-chain digest</span>
           {digest.state === 'available' ? (
             <code className="settlement-evidence__digest">{digest.hex}</code>
@@ -146,6 +151,20 @@ export default function SettlementEvidence({market, contractId, refundable = fal
             <p className={`evidence-result is-${view.tone}`} role={view.tone === 'ok' ? 'status' : 'alert'}>
               {view.text}
             </p>
+          )}
+          {result?.status === 'ok' && (
+            <div className="settlement-evidence__facts" data-testid="evidence-timestamps" style={{marginTop: '10px'}}>
+              <div>
+                <span>Evidence close time</span>
+                <strong><TimestampContext value={result.closesAt} emptyLabel="Not recorded" /></strong>
+              </div>
+              {Array.isArray(result.observations) && result.observations.map((obs, index) => (
+                <div key={`${obs.source || 'source'}-${index}`}>
+                  <span>Observation{obs.source ? ` (${obs.source})` : ` #${index + 1}`}</span>
+                  <strong><TimestampContext value={obs.observedAt} emptyLabel="Not recorded" /></strong>
+                </div>
+              ))}
+            </div>
           )}
         </>
       )}

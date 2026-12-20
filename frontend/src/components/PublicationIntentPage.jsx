@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useState} from 'react';
 import {Link, useNavigate, useParams} from 'react-router-dom';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import {
   createPublicationIntent,
   getPublicationIntent,
@@ -163,7 +164,7 @@ export function PublicationIntentView({
         </div>
         <div className="settings-detail-row">
           <span>Approval expiry</span>
-          <strong>{view.approvalExpiryFormatted}</strong>
+          <strong><TimestampContext value={view.approvalExpiry} emptyLabel="Not specified" /></strong>
         </div>
         <div className="settings-detail-row">
           <span>Rules digest (canonical API digest)</span>
@@ -190,15 +191,15 @@ export function PublicationIntentView({
         </div>
         <div className="settings-detail-row">
           <span>Trading close</span>
-          <strong>{view.terms.tradingCloseFormatted}</strong>
+          <strong><TimestampContext value={view.terms.tradingClose} emptyLabel="Not specified" /></strong>
         </div>
         <div className="settings-detail-row">
           <span>Observation time</span>
-          <strong>{view.terms.observationTimeFormatted}</strong>
+          <strong><TimestampContext value={view.terms.observationTime} emptyLabel="Not specified" /></strong>
         </div>
         <div className="settings-detail-row">
           <span>Resolution deadline</span>
-          <strong>{view.terms.resolutionDeadlineFormatted}</strong>
+          <strong><TimestampContext value={view.terms.resolutionDeadline} emptyLabel="Not specified" /></strong>
         </div>
         <div className="settings-detail-row">
           <span>YES resolution rule</span>
