@@ -140,3 +140,67 @@ export function revisionRuleSummary(revision = {}) {
     resolutionDeadline: formatUtcSeconds(revision.resolutionDeadline),
   };
 }
+
+
+// Compare editable revision fields only; IDs, timestamps and hashes are not draft content.
+const REVISION_DIFF_FIELDS = [
+  ['question', 'Question'],
+  ['category', 'Category'],
+  ['metadataJson', 'Metadata'],
+  ['tradingClose', 'Trading close'],
+  ['observationTime', 'Observation time'],
+  ['resolutionDeadline', 'Resolution deadline'],
+  ['yesRule', 'YES rule'],
+  ['noRule', 'NO rule'],
+  ['equalityRule', 'Equality rule'],
+  ['sourcesJson', 'Sources'],
+  ['fallbackRule', 'Fallback rule'],
+  ['unavailableDataRule', 'Unavailable data rule'],
+  ['collateral', 'Collateral'],
+  ['feeBps', 'Fee (basis points)'],
+  ['resolver', 'Resolver'],
+  ['policyVersion', 'Policy version'],
+  ['implementationVersion', 'Implementation version'],
+];
+
+function revisionValue(revision, field) {
+  const value = revision?.[field];
+  if ((field === 'sourcesJson' || field === 'metadataJson') && typeof value === 'string') {
+    try { return JSON.parse(value); } catch { return value; }
+  }
+  return value;
+}
+
+function stableRevisionValue(value) {
+  if (Array.isArray(value)) return value.map(stableRevisionValue);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, stableRevisionValue(value[key])]));
+  }
+  return value;
+}
+
+function hasRevisionValue(value) {
+  if (value === undefined || value === null || value === '') return false;
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === 'object') return Object.keys(value).length > 0;
+  return true;
+}
+
+function displayRevisionValue(value) {
+  if (!hasRevisionValue(value)) return '(empty)';
+  return typeof value === 'object' ? JSON.stringify(value, null, 2) : String(value);
+}
+
+export function diffRevisions(previousRevision, currentRevision) {
+  if (!previousRevision || !currentRevision) return [];
+  return REVISION_DIFF_FIELDS.flatMap(([field, label]) => {
+    const before = revisionValue(previousRevision, field);
+    const after = revisionValue(currentRevision, field);
+    const beforeHasValue = hasRevisionValue(before);
+    const afterHasValue = hasRevisionValue(after);
+    if (JSON.stringify(stableRevisionValue(before)) === JSON.stringify(stableRevisionValue(after))) return [];
+    const kind = !beforeHasValue && afterHasValue ? 'added'
+      : beforeHasValue && !afterHasValue ? 'removed' : 'changed';
+    return [{field, label, kind, before: displayRevisionValue(before), after: displayRevisionValue(after)}];
+  });
+}

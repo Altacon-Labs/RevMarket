@@ -198,6 +198,10 @@ test('reviewer route and exact-revision controls are wired into the app', () => 
   assert.match(app, /canReviewQueue=\{Boolean\(activitySession\?\.canReviewQueue\)\}/);
   assert.match(sidebar, /label: 'Review queue'/);
   assert.match(page, /Inspect saved revision/);
+  assert.match(page, /Changes from previous revision/);
+  assert.match(page, /diffRevisions\(selected\.previousRevision, selected\.revision\)/);
+  assert.match(page, /Before: /);
+  assert.match(page, /After: /);
   assert.match(page, /expectedRevisionId: selected\.revision\.id/);
   assert.match(page, /submitReview\(selected\.draft\.id, payload\)/);
   assert.match(page, /decisionErrorFeedback\(err\)/);
