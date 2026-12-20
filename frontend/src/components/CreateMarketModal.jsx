@@ -1,6 +1,8 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 import TimestampContext from './TimestampContext.jsx';
+import AiSuggestionDiff from './AiSuggestionDiff.jsx';
+import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
   aiAssistSourceForm,
   buildDraftReviewSummary,
@@ -19,6 +21,7 @@ import {
   updateDraft,
   withdrawDraft,
 } from '../lib/backend.mjs';
+import {fetchRulesDigest} from '../lib/draft-workflow.mjs';
 import {
   buildDraftPayload,
   defaultCloseInput,
@@ -236,9 +239,14 @@ export default function CreateMarketModal({
   // ---- Draft / AI state ----
   const [error, setError] = useState('');
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
+  const [rulesDigest, setRulesDigest] = useState(null);
+  const [rulesDigestLoading, setRulesDigestLoading] = useState(false);
+  const [rulesDigestError, setRulesDigestError] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState(null);
   const [aiError, setAiError] = useState(null);
+  const [aiApplyBusy, setAiApplyBusy] = useState(false);
+  const [aiApplyError, setAiApplyError] = useState('');
   const [savedDraft, setSavedDraft] = useState(() => config.initialDraft?.id
     ? {
         draftId: config.initialDraft.id,
@@ -278,6 +286,7 @@ export default function CreateMarketModal({
     setCategory(config.initialDraft?.category || 'Crypto');
     setSelectedCollateral(initialCollateral);
     setSavedRevision(config.initialDraft || null);
+    await fetchRulesDigestFromBackend();
     setSavedDraft(config.initialDraft ? {
       ...config.initialDraft,
       draftId: config.initialDraft.id ?? config.initialDraft.draftId,
@@ -352,8 +361,16 @@ export default function CreateMarketModal({
     ...draftForm,
     question,
     category,
+    kind,
     tradingClose: closes,
     collateral: selectedCollateral,
+    metadata: {
+      ...((savedRevision?.metadata && typeof savedRevision.metadata === 'object') ? savedRevision.metadata : {}),
+      ...((draftForm.metadata && typeof draftForm.metadata === 'object') ? draftForm.metadata : {}),
+      kind,
+      description: (draftForm.description || '').trim(),
+    },
+    origin: 'manual',
   };
   const draftAvailability = getDraftActionAvailability(savedDraft?.status);
   const {payload: draftPayload} = buildDraftPayload(draftValues, {
@@ -370,24 +387,30 @@ export default function CreateMarketModal({
 
   // Build the draft body from the current form state.
   function buildDraftData() {
-    const tradingCloseMs = closesAt ? new Date(closesAt).getTime() : 0;
+    const tradingCloseMs = closes ? new Date(closes).getTime() : 0;
     const tradingClose = tradingCloseMs > 0 ? Math.floor(tradingCloseMs / 1000) : Math.floor(Date.now() / 1000) + 86400 * 7;
-    const sourceList = sources
+    const sourceList = String(draftForm.sources || '')
       .split('\n')
       .map(s => s.trim())
       .filter(Boolean);
+    const metadata = {
+      ...((savedRevision?.metadata && typeof savedRevision.metadata === 'object') ? savedRevision.metadata : {}),
+      ...((draftForm.metadata && typeof draftForm.metadata === 'object') ? draftForm.metadata : {}),
+      kind,
+      description: (draftForm.description || '').trim(),
+    };
     return {
       question: question.trim(),
       category,
       tradingClose,
-      yesRule: yesRule.trim(),
-      noRule: noRule.trim(),
-      equalityRule: equalityRule.trim(),
+      yesRule: String(draftForm.yesRule || '').trim(),
+      noRule: String(draftForm.noRule || '').trim(),
+      equalityRule: String(draftForm.equalityRule || '').trim(),
       sources: sourceList,
-      fallbackRule: fallbackRule.trim(),
-      unavailableDataRule: unavailableDataRule.trim(),
+      fallbackRule: String(draftForm.fallbackRule || '').trim(),
+      unavailableDataRule: String(draftForm.unavailableDataRule || '').trim(),
       collateral: selectedCollateral,
-      metadata: {kind},
+      metadata,
     };
   }
 
@@ -692,11 +715,88 @@ export default function CreateMarketModal({
     }
   }
 
-  function applySuggestion(suggestedQ) {
-    if (suggestedQ && !aiSuggestionsStale) {
-      setQuestion(suggestedQ);
+  async function handleAcceptAiSuggestions(selectedFields) {
+    if (!aiSuggestions) return;
+    setAiApplyError('');
+    setAiApplyBusy(true);
+    try {
+      const applied = applySelectedAiSuggestions({
+        savedRevision,
+        aiResult: aiSuggestions,
+        selectedFields,
+        savedDraft,
+        currentForm: {
+          question,
+          category: kind,
+          collateral: selectedCollateral,
+          yesRule: draftForm.yesRule,
+          noRule: draftForm.noRule,
+          sources: draftForm.sources,
+        },
+      });
+      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
+      const updated = await updateDraft(applied.draftId, applied.payload, {
+        ...collateralOptions,
+        expectedRevisionId: applied.expectedRevisionId,
+      });
+      const nextForm = aiAssistSourceForm({
+        question: applied.payload.question,
+        category: applied.payload.category,
+        collateral: applied.payload.collateral ?? selectedCollateral,
+      });
+      const nextDraft = {
+        ...savedDraft,
+        draftId: applied.draftId,
+        revisionId: updated.revisionId,
+        revisionNumber: updated.revisionNumber,
+        contentHash: updated.contentHash,
+        status: updated.status || savedDraft?.status || 'draft',
+        form: nextForm,
+      };
+      const nextRevision = {
+        ...(savedRevision || {}),
+        ...applied.payload,
+        id: applied.draftId,
+        draftId: applied.draftId,
+        revisionId: updated.revisionId,
+        revisionNumber: updated.revisionNumber,
+        contentHash: updated.contentHash,
+        sourcesJson: JSON.stringify(applied.payload.sources || []),
+      };
+      if (applied.appliedFields.includes('question')) {
+        setQuestion(applied.payload.question);
+      }
+      setDraftForm(previous => ({
+        ...previous,
+        ...(applied.appliedFields.includes('yesRule') ? {yesRule: applied.payload.yesRule} : {}),
+        ...(applied.appliedFields.includes('noRule') ? {noRule: applied.payload.noRule} : {}),
+        ...(applied.appliedFields.includes('sources') ? {sources: (applied.payload.sources || []).join('\n')} : {}),
+      }));
+      setSavedDraft(nextDraft);
+      setSavedRevision(nextRevision);
+      setRevisionConflict(null);
       setAiSuggestions(null);
+      setAiApplyError('');
+    } catch (err) {
+      if (err.status === 409 && err.body?.code === 'revision_conflict') {
+        setRevisionConflict({
+          currentRevisionId: err.body.currentRevisionId,
+          currentRevisionNumber: err.body.currentRevisionNumber,
+        });
+        setAiApplyError(
+          `Draft has a newer revision (#${err.body.currentRevisionNumber}). Stale AI suggestions cannot overwrite newer edits.`
+        );
+      } else {
+        setAiApplyError(err.message || 'Could not apply selected AI suggestions.');
+      }
+    } finally {
+      setAiApplyBusy(false);
     }
+  }
+
+  function handleRejectAiSuggestions() {
+    setAiSuggestions(null);
+    setAiApplyError('');
   }
 
   function updateDraftField(name, value) {
@@ -748,10 +848,11 @@ export default function CreateMarketModal({
       const restored = formFromDraftRevision(revision);
       setQuestion(restored.question);
       setCategory(restored.category || 'Crypto');
+      setKind(restored.kind || restored.metadata?.kind || kind);
       setCloses(restored.tradingClose || defaultCloseInput());
       setDraftForm(restored);
       setSelectedCollateral(revision.collateral || selectedCollateral);
-      setSavedRevision(revision);
+      setSavedRevision({...revision, metadata: restored.metadata || revision.metadata});
       setSavedDraft({
         draftId: result.draft.id,
         revisionId: revision.id,
@@ -835,6 +936,20 @@ export default function CreateMarketModal({
       return null;
     } finally {
       setDraftBusy(false);
+    }
+  }
+
+  async function fetchRulesDigestFromBackend() {
+    if (!savedDraft) return;
+    setRulesDigestLoading(true);
+    setRulesDigestError('');
+    try {
+      const data = await fetchRulesDigest(savedDraft.draftId);
+      setRulesDigest(data.rulesDigest);
+      setRulesDigestLoading(false);
+    } catch (err) {
+      setRulesDigestError(err.message || 'Failed to fetch rules digest');
+      setRulesDigestLoading(false);
     }
   }
 
@@ -1156,29 +1271,23 @@ export default function CreateMarketModal({
                 </div>
               </div>
             )}
-            {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-              <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
-              {aiSuggestionsStale && <p className="form-error">
-                These suggestions were generated for this revision, but the draft or form has changed since. They cannot be applied to the current values.
-              </p>}
-              {aiSuggestions.suggestions.suggestedQuestion && <div>
-                <p>Suggested: {aiSuggestions.suggestions.suggestedQuestion}</p>
-                <button
-                  type="button"
-                  className="button button-secondary"
-                  disabled={aiSuggestionsStale}
-                  onClick={() => applySuggestion(aiSuggestions.suggestions.suggestedQuestion)}
-                >
-                  Apply suggestion
-                </button>
-              </div>}
-              {aiSuggestions.suggestions.ambiguityFlags?.length > 0 && <p style={{color: '#ffaa00'}}>
-                Ambiguity note: {aiSuggestions.suggestions.ambiguityFlags.join('; ')}
-              </p>}
-              {aiSuggestions.suggestions.suggestedSources?.length > 0 && <p>
-                Sources: {aiSuggestions.suggestions.suggestedSources.join(', ')}
-              </p>}
-            </div>}
+            <AiSuggestionDiff
+              aiResult={aiSuggestions}
+              savedRevision={savedRevision}
+              savedDraft={savedDraft}
+              currentForm={{
+                question,
+                category: kind,
+                collateral: selectedCollateral,
+                yesRule: draftForm.yesRule,
+                noRule: draftForm.noRule,
+                sources: draftForm.sources,
+              }}
+              busy={aiApplyBusy || busy}
+              applyError={aiApplyError}
+              onAcceptSelected={handleAcceptAiSuggestions}
+              onRejectAll={handleRejectAiSuggestions}
+            />
           </div>}
         </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
@@ -1232,6 +1341,14 @@ export default function CreateMarketModal({
             </label>
           </div>
         </fieldset>
+
+        {rulesDigest && (
+          <div className="form-note" aria-label="Canonical rules preview" style={{padding: '12px 14px', border: '1px solid rgba(54, 152, 244, 0.24)', borderRadius: '10px', margin: '12px 0', background: 'rgba(54, 152, 244, 0.03)'}}>
+            <p className="form-note" style={{margin: '0 0 8px', fontSize: '12px', color: '#83c8ff'}}>Canonical Rules Digest (SHA-256)</p>
+            <code style={{wordBreak: 'break-all', fontSize: '11px', color: '#d7dce0'}}>{rulesDigest}</code>
+            <p className="form-note" style={{margin: '4px 0 0', fontSize: '11px', color: '#9aa7b1'}}>This digest is computed from the persisted revision using RFC 8785 canonical JSON. Editing the draft after this preview will invalidate the rules and require a new review before submission.</p>
+          </div>
+        )}
 
         <DraftReviewSummary
           status={savedDraft?.status}

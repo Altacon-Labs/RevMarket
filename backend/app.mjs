@@ -86,6 +86,15 @@ function buildRulesV1Input(revision){
     implementationVersion:revision.implementation_version,
   };
 }
+
+function buildRulesDigestFromPayload(payload){
+  try{
+    const encoded=encodeRulesV1(payload);
+    return {digest:encoded.digest, version:encoded.payload.schema, json:encoded.json};
+  }catch(error){
+    return {error:error.message};
+  }
+}
 function inspectRevisionCanonicalRules(revision){
   try{
     const encoded=encodeRulesV1(buildRulesV1Input(revision));
@@ -606,9 +615,24 @@ export function createApi(options={}){
             ...inspectRevisionCanonicalRules(r),
           }));
           const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
-          return send(200,{draft,revisions,reviews});
-        }
-        // PUT /api/drafts/:id — update (creates new revision, invalidates approval)
+
+          // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
+          if(req.method==='GET'&&subPath==='rules-digest'){
+            const wallet=session(req);
+            const draft=db.prepare('SELECT id,owner_wallet AS ownerWallet FROM drafts WHERE id=?').get(draftId);
+            if(!draft)throw new ApiError(404,'Draft not found');
+            const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
+            if(draft.ownerWallet!==wallet&&!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Access denied');
+            const revisions=db.prepare('SELECT id,revision_number,question,category,metadata_json,trading_close,observation_time,resolution_deadline,yes_rule,no_rule,equality_rule,sources_json,fallback_rule,unavailable_data_rule,collateral,fee_bps,resolver,policy_version,implementation_version,content_hash FROM draft_revisions WHERE draft_id=? ORDER BY revision_number DESC').all(draftId);
+            const latest=revisions[0];
+            if(!latest)throw new ApiError(404,'No revisions found for this draft');
+            const payload=buildRulesV1Input(Object.assign({}, latest, {sources_json: latest.sources_json || '[]'}));
+            const rulesDigest=buildRulesDigestFromPayload(payload);
+            if(rulesDigest.error)throw new ApiError(500,rulesDigest.error);
+            return send(200,{rulesDigest:rulesDigest.digest, rulesVersion:rulesDigest.version, rulesJson:rulesDigest.json});
+          }
+
+          // PUT /api/drafts/:id — update (creates new revision, invalidates approval)
         if(req.method==='PUT'&&!subPath){
           const wallet=session(req);
           const body=await bodyOf(req);object(body,[...draftFields,'expectedRevisionId']);
@@ -861,12 +885,12 @@ export function createApi(options={}){
           return send(200,{intent});
         }
       }
-      // GET /api/review-queue — list submitted drafts (reviewer or super-admin only)
+      // GET /api/review-queue — list reviewable and previously decided drafts (reviewer or super-admin only)
       if(route==='GET /api/review-queue'){
         const wallet=session(req);
         const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
         if(!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Active reviewer or super-admin role required');
-        const rows=db.prepare("SELECT d.id,d.owner_wallet AS ownerWallet,d.origin,d.status,d.created_at AS createdAt,d.updated_at AS updatedAt,r.question,r.revision_number AS revisionNumber,r.content_hash AS contentHash FROM drafts d LEFT JOIN draft_revisions r ON r.id=d.current_revision_id WHERE d.status='submitted' ORDER BY d.updated_at ASC LIMIT 100").all();
+        const rows=db.prepare("SELECT d.id,d.owner_wallet AS ownerWallet,d.origin,d.status,d.created_at AS createdAt,d.updated_at AS updatedAt,r.question,r.revision_number AS revisionNumber,r.content_hash AS contentHash FROM drafts d LEFT JOIN draft_revisions r ON r.id=d.current_revision_id WHERE d.status IN ('submitted','changes_requested','rejected','approved') ORDER BY d.updated_at ASC,d.id ASC LIMIT 100").all();
         return send(200,{queue:rows});
       }
       if(route==='DELETE /api/me'){
