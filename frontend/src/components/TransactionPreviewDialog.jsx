@@ -1,4 +1,6 @@
+import {useRef} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
 
 function DetailRow({label, children, testId}) {
   return (
@@ -10,6 +12,8 @@ function DetailRow({label, children, testId}) {
 }
 
 export default function TransactionPreviewDialog({preview, busy = false, onClose, onConfirm}) {
+  const dialogRef = useRef(null);
+  useAccessibleDialog({isOpen: true, busy, onClose, containerRef: dialogRef});
   const {intent, status, prepared, error, invalidReason} = preview;
   const ready = status === 'ready' && Boolean(prepared) && Boolean(intent.fee);
   const invalid = status === 'invalid';
@@ -24,6 +28,8 @@ export default function TransactionPreviewDialog({preview, busy = false, onClose
       }}
     >
       <section
+        ref={dialogRef}
+        tabIndex={-1}
         className="dialog-panel"
         style={{width: 'min(100%, 640px)'}}
         role="dialog"

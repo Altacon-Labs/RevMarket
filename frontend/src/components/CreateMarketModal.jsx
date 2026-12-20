@@ -1,5 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
 import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import TimestampContext from './TimestampContext.jsx';
 import AiSuggestionDiff from './AiSuggestionDiff.jsx';
@@ -224,6 +225,8 @@ export default function CreateMarketModal({
   const [category, setCategory] = useState(() => config.initialDraft?.category || 'Crypto');
   const [uploadFailed, setUploadFailed] = useState(false);
   const formRef = useRef(null);
+  const dialogRef = useRef(null);
+  useAccessibleDialog({isOpen: true, busy: Boolean(busy), onClose, containerRef: dialogRef});
   const [question, setQuestion] = useState(() => config.initialDraft?.question || '');
   const [closes, setCloses] = useState(() => initialForm.tradingClose || defaultCloseInput());
   const [draftForm, setDraftForm] = useState(() => ({
@@ -1030,7 +1033,7 @@ export default function CreateMarketModal({
   }
 
   return <div className="dialog-backdrop" onMouseDown={event => {if (event.target === event.currentTarget) onClose();}}>
-    <section className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
+    <section ref={dialogRef} tabIndex={-1} className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
       <div className="dialog-heading">
         <div>
           <p className="eyebrow">

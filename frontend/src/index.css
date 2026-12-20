@@ -3997,7 +3997,10 @@ a {
   color: var(--text);
 }
 
-.wallet-prompt-text strong {
+.wallet-prompt-text strong,
+.wallet-prompt-text h2 {
+  margin: 0;
+  font-size: 13px;
   color: #fff;
   font-weight: 600;
 }

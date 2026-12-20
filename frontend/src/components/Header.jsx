@@ -38,6 +38,8 @@ export default function Header({
   const [walletDropdownOpen, setWalletDropdownOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const walletWrapRef = useRef(null);
+  const walletButtonRef = useRef(null);
+  const menuButtonRef = useRef(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -46,18 +48,36 @@ export default function Header({
     setWalletDropdownOpen(false);
   }, [location.pathname]);
 
-  // Click outside listener for wallet dropdown
+  // Click outside & Escape listener for wallet dropdown and menu
   useEffect(() => {
     function handleClickOutside(event) {
       if (walletWrapRef.current && !walletWrapRef.current.contains(event.target)) {
         setWalletDropdownOpen(false);
       }
     }
+    function handleEscape(event) {
+      if (event.key !== 'Escape') return;
+      if (walletDropdownOpen) {
+        event.preventDefault();
+        setWalletDropdownOpen(false);
+        walletButtonRef.current?.focus();
+      } else if (menuOpen) {
+        event.preventDefault();
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    }
     if (walletDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
     }
-  }, [walletDropdownOpen]);
+    if (walletDropdownOpen || menuOpen) {
+      document.addEventListener('keydown', handleEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [walletDropdownOpen, menuOpen]);
 
   function handleWalletButtonClick() {
     if (!address) {
@@ -175,6 +195,7 @@ export default function Header({
         {/* Freighter Wallet Container with Dropdown Menu */}
         <div className="wallet-wrap" ref={walletWrapRef}>
           <button
+            ref={walletButtonRef}
             className={`wallet-button${address ? ' has-dropdown' : ''}`}
             aria-label={address ? `Freighter wallet ${shortAddress(address)}. Click for options` : 'Connect Freighter Stellar wallet'}
             title={address ? 'Freighter wallet options' : 'Connect a Stellar wallet with Freighter'}
@@ -244,6 +265,7 @@ export default function Header({
 
         <div className="menu-wrap">
           <button
+            ref={menuButtonRef}
             className="topbar-icon menu-trigger"
             aria-label={menuOpen ? 'Close dashboard menu' : 'Open dashboard menu'}
             title={menuOpen ? 'Close dashboard menu' : 'Open dashboard menu'}
