@@ -1,5 +1,7 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import AiSuggestionDiff from './AiSuggestionDiff.jsx';
+import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
   aiAssistSourceForm,
   buildDraftReviewSummary,
@@ -227,6 +229,8 @@ export default function CreateMarketModal({
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState(null);
   const [aiError, setAiError] = useState(null);
+  const [aiApplyBusy, setAiApplyBusy] = useState(false);
+  const [aiApplyError, setAiApplyError] = useState('');
   const [savedDraft, setSavedDraft] = useState(() => config.initialDraft?.id
     ? {
         draftId: config.initialDraft.id,
@@ -680,11 +684,88 @@ export default function CreateMarketModal({
     }
   }
 
-  function applySuggestion(suggestedQ) {
-    if (suggestedQ && !aiSuggestionsStale) {
-      setQuestion(suggestedQ);
+  async function handleAcceptAiSuggestions(selectedFields) {
+    if (!aiSuggestions) return;
+    setAiApplyError('');
+    setAiApplyBusy(true);
+    try {
+      const applied = applySelectedAiSuggestions({
+        savedRevision,
+        aiResult: aiSuggestions,
+        selectedFields,
+        savedDraft,
+        currentForm: {
+          question,
+          category: kind,
+          collateral: selectedCollateral,
+          yesRule: draftForm.yesRule,
+          noRule: draftForm.noRule,
+          sources: draftForm.sources,
+        },
+      });
+      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
+      const updated = await updateDraft(applied.draftId, applied.payload, {
+        ...collateralOptions,
+        expectedRevisionId: applied.expectedRevisionId,
+      });
+      const nextForm = aiAssistSourceForm({
+        question: applied.payload.question,
+        category: applied.payload.category,
+        collateral: applied.payload.collateral ?? selectedCollateral,
+      });
+      const nextDraft = {
+        ...savedDraft,
+        draftId: applied.draftId,
+        revisionId: updated.revisionId,
+        revisionNumber: updated.revisionNumber,
+        contentHash: updated.contentHash,
+        status: updated.status || savedDraft?.status || 'draft',
+        form: nextForm,
+      };
+      const nextRevision = {
+        ...(savedRevision || {}),
+        ...applied.payload,
+        id: applied.draftId,
+        draftId: applied.draftId,
+        revisionId: updated.revisionId,
+        revisionNumber: updated.revisionNumber,
+        contentHash: updated.contentHash,
+        sourcesJson: JSON.stringify(applied.payload.sources || []),
+      };
+      if (applied.appliedFields.includes('question')) {
+        setQuestion(applied.payload.question);
+      }
+      setDraftForm(previous => ({
+        ...previous,
+        ...(applied.appliedFields.includes('yesRule') ? {yesRule: applied.payload.yesRule} : {}),
+        ...(applied.appliedFields.includes('noRule') ? {noRule: applied.payload.noRule} : {}),
+        ...(applied.appliedFields.includes('sources') ? {sources: (applied.payload.sources || []).join('\n')} : {}),
+      }));
+      setSavedDraft(nextDraft);
+      setSavedRevision(nextRevision);
+      setRevisionConflict(null);
       setAiSuggestions(null);
+      setAiApplyError('');
+    } catch (err) {
+      if (err.status === 409 && err.body?.code === 'revision_conflict') {
+        setRevisionConflict({
+          currentRevisionId: err.body.currentRevisionId,
+          currentRevisionNumber: err.body.currentRevisionNumber,
+        });
+        setAiApplyError(
+          `Draft has a newer revision (#${err.body.currentRevisionNumber}). Stale AI suggestions cannot overwrite newer edits.`
+        );
+      } else {
+        setAiApplyError(err.message || 'Could not apply selected AI suggestions.');
+      }
+    } finally {
+      setAiApplyBusy(false);
     }
+  }
+
+  function handleRejectAiSuggestions() {
+    setAiSuggestions(null);
+    setAiApplyError('');
   }
 
   function updateDraftField(name, value) {
@@ -1144,29 +1225,23 @@ export default function CreateMarketModal({
                 </div>
               </div>
             )}
-            {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-              <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
-              {aiSuggestionsStale && <p className="form-error">
-                These suggestions were generated for this revision, but the draft or form has changed since. They cannot be applied to the current values.
-              </p>}
-              {aiSuggestions.suggestions.suggestedQuestion && <div>
-                <p>Suggested: {aiSuggestions.suggestions.suggestedQuestion}</p>
-                <button
-                  type="button"
-                  className="button button-secondary"
-                  disabled={aiSuggestionsStale}
-                  onClick={() => applySuggestion(aiSuggestions.suggestions.suggestedQuestion)}
-                >
-                  Apply suggestion
-                </button>
-              </div>}
-              {aiSuggestions.suggestions.ambiguityFlags?.length > 0 && <p style={{color: '#ffaa00'}}>
-                Ambiguity note: {aiSuggestions.suggestions.ambiguityFlags.join('; ')}
-              </p>}
-              {aiSuggestions.suggestions.suggestedSources?.length > 0 && <p>
-                Sources: {aiSuggestions.suggestions.suggestedSources.join(', ')}
-              </p>}
-            </div>}
+            <AiSuggestionDiff
+              aiResult={aiSuggestions}
+              savedRevision={savedRevision}
+              savedDraft={savedDraft}
+              currentForm={{
+                question,
+                category: kind,
+                collateral: selectedCollateral,
+                yesRule: draftForm.yesRule,
+                noRule: draftForm.noRule,
+                sources: draftForm.sources,
+              }}
+              busy={aiApplyBusy || busy}
+              applyError={aiApplyError}
+              onAcceptSelected={handleAcceptAiSuggestions}
+              onRejectAll={handleRejectAiSuggestions}
+            />
           </div>}
         </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
