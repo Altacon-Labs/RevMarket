@@ -41,6 +41,8 @@ export default function Header({
   const [walletDropdownOpen, setWalletDropdownOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const walletWrapRef = useRef(null);
+  const walletButtonRef = useRef(null);
+  const menuButtonRef = useRef(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -49,18 +51,36 @@ export default function Header({
     setWalletDropdownOpen(false);
   }, [location.pathname]);
 
-  // Click outside listener for wallet dropdown
+  // Click outside & Escape listener for wallet dropdown and menu
   useEffect(() => {
     function handleClickOutside(event) {
       if (walletWrapRef.current && !walletWrapRef.current.contains(event.target)) {
         setWalletDropdownOpen(false);
       }
     }
+    function handleEscape(event) {
+      if (event.key !== 'Escape') return;
+      if (walletDropdownOpen) {
+        event.preventDefault();
+        setWalletDropdownOpen(false);
+        walletButtonRef.current?.focus();
+      } else if (menuOpen) {
+        event.preventDefault();
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    }
     if (walletDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
     }
-  }, [walletDropdownOpen]);
+    if (walletDropdownOpen || menuOpen) {
+      document.addEventListener('keydown', handleEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [walletDropdownOpen, menuOpen]);
 
   function handleWalletButtonClick() {
     if (!address) {
@@ -177,29 +197,25 @@ export default function Header({
 
         {/* Freighter Wallet Container with Dropdown Menu */}
         <div className="wallet-wrap" ref={walletWrapRef}>
-          {(() => {
-            const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
-            const observedLabel = networkGuidance?.observedLabel || 'Stellar Testnet';
-            return <>
-              <button
-                className={`wallet-button${address ? ' has-dropdown' : ''}`}
-                aria-label={address ? `Freighter wallet ${shortAddress(address)} (${observedLabel}). Click for options` : 'Connect Freighter Stellar wallet'}
-                title={address ? `Observed network: ${observedLabel}` : 'Connect a Stellar Testnet wallet with Freighter'}
-                aria-expanded={walletDropdownOpen}
-                aria-haspopup={address ? 'true' : undefined}
-                disabled={busy}
-                onClick={handleWalletButtonClick}
-              >
-                {address && <span className={`wallet-dot ${walletWritable ? 'is-connected' : 'is-warning'}`} />}
-                <PhosphorIcon name="wallet" size={16} />
-                <span>{address ? shortAddress(address) : 'Connect Freighter'}</span>
-                {address && !walletWritable && <span className="wallet-network-tag">Read-only</span>}
-                {address && (
-                  <span className={`wallet-caret-icon${walletDropdownOpen ? ' is-open' : ''}`}>
-                    <PhosphorIcon name="caretDown" size={14} />
-                  </span>
-                )}
-              </button>
+          <button
+            ref={walletButtonRef}
+            className={`wallet-button${address ? ' has-dropdown' : ''}`}
+            aria-label={address ? `Freighter wallet ${shortAddress(address)}. Click for options` : 'Connect Freighter Stellar wallet'}
+            title={address ? 'Freighter wallet options' : 'Connect a Stellar wallet with Freighter'}
+            aria-expanded={walletDropdownOpen}
+            aria-haspopup={address ? 'true' : undefined}
+            disabled={busy}
+            onClick={handleWalletButtonClick}
+          >
+            {address && <span className="wallet-dot is-connected" />}
+            <PhosphorIcon name="wallet" size={16} />
+            <span>{address ? shortAddress(address) : 'Connect Freighter'}</span>
+            {address && (
+              <span className={`wallet-caret-icon${walletDropdownOpen ? ' is-open' : ''}`}>
+                <PhosphorIcon name="caretDown" size={14} />
+              </span>
+            )}
+          </button>
 
               {address && walletDropdownOpen && (
                 <div className="wallet-dropdown" role="menu" aria-label="Wallet actions">
@@ -274,6 +290,7 @@ export default function Header({
 
         <div className="menu-wrap">
           <button
+            ref={menuButtonRef}
             className="topbar-icon menu-trigger"
             aria-label={menuOpen ? 'Close dashboard menu' : 'Open dashboard menu'}
             title={menuOpen ? 'Close dashboard menu' : 'Open dashboard menu'}

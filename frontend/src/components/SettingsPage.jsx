@@ -8,6 +8,7 @@ import {
   isAdminAuthorizedForWallet,
   partitionReviewers,
 } from '../lib/admin-settings.mjs';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 
@@ -218,8 +219,8 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
         <span className={`settings-state${sessionState.status === 'signed-in' ? ' is-active' : ''}`}>{sessionLabels[sessionState.status]}</span>
       </div>
       <div className="settings-detail-row"><span>Session wallet</span><strong>{address ? shortAddress(address) : 'Connect a Freighter wallet first'}</strong></div>
-      <button className="button button-secondary" disabled={!address || sessionBusy || writesBlockedByNetwork} onClick={checkBackendSession}>{sessionBusy ? 'Checking session…' : sessionState.status === 'signed-in' ? 'Check backend session' : 'Check or sign in'}</button>
-      {writesBlockedByNetwork && <p className="form-note" role="status">{networkGuidance.writeBlockedReason}</p>}
+      <button className="button button-secondary" disabled={!address || sessionBusy} onClick={checkBackendSession}>{sessionBusy ? 'Checking session…' : sessionState.status === 'signed-in' ? 'Check backend session' : 'Check or sign in'}</button>
+      <SessionOnboardingHelp feature="session" />
       {sessionState.message && <p className={sessionState.status === 'error' || sessionState.status === 'unavailable' ? 'form-error' : 'form-note'} role={sessionState.status === 'error' || sessionState.status === 'unavailable' ? 'alert' : 'status'}>{sessionState.message}</p>}
     </section>
     <section className="settings-section">
@@ -254,6 +255,7 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
       >
         {adminState.verifying ? 'Verifying wallet…' : isAuthorized ? 'Refresh admin access' : 'Verify super-admin access'}
       </button>
+      <SessionOnboardingHelp feature="admin" />
       {adminState.message && (
         <p className={adminMessageIsAlert ? 'form-error' : 'form-note'} role={adminMessageIsAlert ? 'alert' : 'status'}>
           {adminState.message}

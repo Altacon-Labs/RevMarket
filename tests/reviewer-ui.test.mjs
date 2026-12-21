@@ -110,6 +110,37 @@ test('only authorized roles can read the queue', async t => {
   assert.equal((await s.f.call('/review-queue', {cookie: s.cc})).status, 403);
 });
 
+test('review queue returns only the four supported statuses to authorized readers', async t => {
+  const s = await scenario(t);
+  const pendingId = await submittedDraft(s.f, s.cc);
+  const changesId = await submittedDraft(s.f, s.cc);
+  const rejectedId = await submittedDraft(s.f, s.cc);
+  const approvedId = await submittedDraft(s.f, s.cc);
+  const untouched = await s.f.call('/drafts', {method: 'POST', cookie: s.cc, body: draftBody({question: 'Unsubmitted draft'})});
+  assert.equal(untouched.status, 201);
+
+  for (const [draftId, decision] of [
+    [changesId, 'changes_requested'],
+    [rejectedId, 'rejected'],
+    [approvedId, 'approved'],
+  ]) {
+    const expectedRevisionId = await revisionId(s.f, draftId, s.cr);
+    const result = await s.f.call(`/drafts/${draftId}/review`, {
+      method: 'POST',
+      cookie: s.cr,
+      body: {decision, reason: 'Reviewed saved rules', expectedRevisionId},
+    });
+    assert.equal(result.status, 200);
+  }
+
+  const queue = await s.f.call('/review-queue', {cookie: s.cr});
+  assert.equal(queue.status, 200);
+  assert.deepEqual(queue.body.queue.map(item => item.status).sort(), ['approved', 'changes_requested', 'rejected', 'submitted'].sort());
+  assert.equal(queue.body.queue.some(item => item.id === untouched.body.id), false);
+  assert.equal(queue.body.queue.some(item => item.id === pendingId), true);
+  assert.equal((await s.f.call('/review-queue', {cookie: s.cc})).status, 403);
+});
+
 test('exact revision, reason and expiry are stored and visible to the creator after refresh', async t => {
   const s = await scenario(t);
   const draftId = await submittedDraft(s.f, s.cc);
@@ -197,6 +228,14 @@ test('reviewer route and exact-revision controls are wired into the app', () => 
   assert.match(app, /path="\/review-queue"/);
   assert.match(app, /canReviewQueue=\{Boolean\(activitySession\?\.canReviewQueue\)\}/);
   assert.match(sidebar, /label: 'Review queue'/);
+  assert.match(page, /Filter reviewer queue by status/);
+  assert.match(page, /value="pending"/);
+  assert.match(page, /value="changes_requested"/);
+  assert.match(page, /value="rejected"/);
+  assert.match(page, /value="approved"/);
+  assert.match(page, /queueLoading && <p className="form-note" role="status">Loading reviewer queue/);
+  assert.match(page, /filteredQueue\.map/);
+  assert.match(backendApi, /d\.status IN \('submitted','changes_requested','rejected','approved'\)/);
   assert.match(page, /Inspect saved revision/);
   assert.match(page, /expectedRevisionId: selected\.revision\.id/);
   assert.match(page, /submitReview\(selected\.draft\.id, payload\)/);

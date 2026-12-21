@@ -62,15 +62,13 @@ export async function observeWalletNetwork(deps = {}) {
   }
 }
 
-export async function checkWallet(expectedAddress, deps = {}) {
-  const api = resolveWalletApi(deps);
-  const [account, network] = await Promise.all([
-    api.getAddress(),
-    api.getNetworkDetails().catch(error => ({
-      error: error?.message || 'Unable to observe active network from Freighter.',
-    })),
-  ]);
-  return assertWritableWallet({expectedAddress, account, network});
+export async function connect() {
+  const fixture = e2eWallet();
+  const result = fixture ? await fixture.requestAccess() : await requestAccess();
+  if (result.error) throw new Error(`Freighter connection failed: ${result.error}`);
+  if (!result.address) throw new Error('Freighter did not return an account address.');
+  await checkWallet(result.address);
+  return result.address;
 }
 
 export async function connectWithNetwork(deps = {}) {

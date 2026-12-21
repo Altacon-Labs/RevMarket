@@ -1,5 +1,6 @@
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {ActivityEmptyState, ActivitySection} from './components/ActivitySection.jsx';
+import SessionOnboardingHelp from './components/SessionOnboardingHelp.jsx';
 import {PROFILE_LIFECYCLE_COPY} from './lib/activity-profile.mjs';
 import {useActivityProfile} from './lib/useActivityProfile.mjs';
 
@@ -34,7 +35,7 @@ export default function BackendPanel({address, lastAction, authenticated, authEn
 
   return <ActivitySection id="activity-profile-title" title="Activity profile" icon="wallet" status={statusLabel}>
     <p className="activity-section-copy">{PROFILE_LIFECYCLE_COPY.signatureNotice}</p>
-    {writesBlocked && <NetworkGuidanceBanner guidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={onCheckNetwork} variant="compact" />}
+    <SessionOnboardingHelp feature="activity" />
     {state.message && state.status === 'online' && <p className="form-error" role="alert">{state.message}</p>}
     {state.profile && <div className="activity-actions">
       <button className="icon-button" type="button" title="Refresh activity" aria-label="Refresh activity" disabled={busy} onClick={load}><PhosphorIcon name="refresh" /></button>
