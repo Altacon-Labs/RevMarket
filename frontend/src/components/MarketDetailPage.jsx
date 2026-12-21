@@ -1,11 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {formatAmount} from '../../../shared/amount.mjs';
+import {estimateLegacyPayout, parseStakeUnits} from '../lib/pool-math.mjs';
 import {loadMarketDetail, parseMarketId, parseMarketSide} from '../lib/market-path.mjs';
 import {fetchPriceCandles} from '../lib/market-data.mjs';
 import MarketAvatar from './MarketAvatar.jsx';
 import MiniChart from './MiniChart.jsx';
 import SettlementEvidence from './SettlementEvidence.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
 const chartRanges = {
@@ -53,6 +55,7 @@ export default function MarketDetailPage({
   });
   const [retryCount, setRetryCount] = useState(0);
   const requestSeq = useRef(0);
+  const liveStateRef = useRef({amount, side, market: null, position: null});
 
   useEffect(() => {
     setSide(parseMarketSide(location.search));
@@ -68,6 +71,8 @@ export default function MarketDetailPage({
         ? directState.position
         : null
     : null;
+  liveStateRef.current = {amount, side, market, position};
+  const getLiveRequest = () => ({marketId: liveStateRef.current.market?.id, market: liveStateRef.current.market, position: liveStateRef.current.position, side: liveStateRef.current.side, amount: liveStateRef.current.amount});
 
   useEffect(() => {
     if (!parsedId.valid) {
@@ -209,17 +214,17 @@ export default function MarketDetailPage({
   const canClaim = position && !position.claimed && (market.status === 3 || timedOut || (market.status === 2 && position.side === market.outcome));
   const status = timedOut ? 'Refundable' : closed && market.status === 0 ? 'Closed' : ['Open', 'Resolution requested', 'Settled', 'Refundable'][market.status];
   const totalPool = BigInt(market.yes_pool) + BigInt(market.no_pool);
-  const yesShare = totalPool > 0n ? Number(BigInt(market.yes_pool) * 10000n / totalPool) / 100 : 50;
-  const noShare = 100 - yesShare;
+  const yesPool = BigInt(market.yes_pool || 0);
+  const noPool = BigInt(market.no_pool || 0);
+  const yesShare = totalPool > 0n ? Number(yesPool * 10000n / totalPool) / 100 : null;
+  const noShare = totalPool > 0n ? 100 - yesShare : null;
   const canPredict = !previewMode && !closed && market.status === 0 && !position;
   const displayedCandles = priceSeries?.candles.filter(candle => candle.time >= Date.now() - chartRanges[range].seconds * 1000) || [];
 
-  // AMM / Order pricing computations
-  const currentPrice = side === 0 ? Math.max(0.01, yesShare / 100) : Math.max(0.01, noShare / 100);
-  const numericAmount = parseFloat(amount) || 0;
-  const estShares = numericAmount > 0 && currentPrice > 0 ? (numericAmount / currentPrice).toFixed(2) : '0.00';
-  const estPayout = numericAmount > 0 && currentPrice > 0 ? `${(numericAmount / currentPrice).toFixed(2)} XLM` : '0.00 XLM';
-  const estReturnMultiplier = currentPrice > 0 ? (1 / currentPrice).toFixed(2) : '1.00';
+  // Match the contract's proportional settlement formula, including this stake and integer rounding.
+  const stakeUnits = parseStakeUnits(amount);
+  const numericAmount = stakeUnits > 0n ? Number(stakeUnits) / 10_000_000 : 0;
+  const estimatedPayout = estimateLegacyPayout({yesPool, noPool, side, stake: stakeUnits});
 
   const isUserConnected = Boolean(address);
   const isUserSignedIn = Boolean(authenticated);
@@ -239,7 +244,7 @@ export default function MarketDetailPage({
             <p className="detail-meta">
               <span className="status-pill">{status}</span>
               <span>Total Volume: <strong>{formatAmount(totalPool)} XLM</strong></span>
-              <span>Closes {new Date(Number(market.closes_at) * 1000).toLocaleString()}</span>
+              <span><TimestampContext value={market.closes_at} inline prefix="Closes " /></span>
             </p>
           </div>
         </div>
@@ -280,12 +285,12 @@ export default function MarketDetailPage({
               )
             ) : (
               <>
-                <div className="probability-bar" role="img" aria-label={`YES pool share ${yesShare} percent, NO pool share ${noShare} percent`}>
-                  <span style={{width: `${yesShare}%`}} />
+                <div className="probability-bar" role="img" aria-label={yesShare === null ? 'Pool shares unavailable for empty pools' : `YES pool share ${yesShare} percent, NO pool share ${noShare} percent`}>
+                  <span style={{width: `${yesShare ?? 0}%`}} />
                 </div>
                 <div className="probability-labels">
-                  <span>YES share <strong>{yesShare.toFixed(2)}%</strong> ({(yesShare / 100).toFixed(2)} XLM)</span>
-                  <span>NO share <strong>{noShare.toFixed(2)}%</strong> ({(noShare / 100).toFixed(2)} XLM)</span>
+                  <span>YES pool <strong>{formatAmount(yesPool)} XLM</strong> · Pool share <strong>{yesShare === null ? '—' : `${yesShare.toFixed(2)}%`}</strong></span>
+                  <span>NO pool <strong>{formatAmount(noPool)} XLM</strong> · Pool share <strong>{noShare === null ? '—' : `${noShare.toFixed(2)}%`}</strong></span>
                 </div>
                 <p className="chart-onchain-note">Computed from the current on-chain YES and NO liquidity pools.</p>
               </>
@@ -307,16 +312,12 @@ export default function MarketDetailPage({
               <div className="position-note" role="status">
                 You hold <strong>{position.side === 0 ? 'YES' : 'NO'}</strong> with {formatAmount(position.amount)} XLM staked.
               </div>
-            ) : canPredict && isUserConnected ? (
-              <form className="detail-trade-form" onSubmit={event => {
-                event.preventDefault();
-                Promise.resolve(onPredict(market.id, side, amount)).then(() => onRefreshMarket?.(market.id));
-              }}>
+            ) : canPredict && isUserConnected ? (              <form className="detail-trade-form" onSubmit={event => {event.preventDefault(); onPredict(market.id, side, amount, {market, position, getLiveRequest});}}>
                 <div className="trade-outcome yes-outcome">
-                  <span>YES pool share</span><strong>{yesShare.toFixed(2)}%</strong>
+                  <span>YES pool share</span><strong>{yesShare === null ? '—' : `${yesShare.toFixed(2)}%`}</strong>
                 </div>
                 <div className="trade-outcome no-outcome">
-                  <span>NO pool share</span><strong>{noShare.toFixed(2)}%</strong>
+                  <span>NO pool share</span><strong>{noShare === null ? '—' : `${noShare.toFixed(2)}%`}</strong>
                 </div>
                 <div className="segmented-control" role="group" aria-label="Choose an outcome">
                   <button type="button" className={side === 0 ? 'yes-selected' : ''} aria-pressed={side === 0} onClick={() => setSide(0)}>YES</button>
@@ -327,7 +328,7 @@ export default function MarketDetailPage({
                   <input aria-label="Stake amount in XLM" type="number" min="0.1" step="0.1" value={amount} onChange={event => setAmount(event.target.value)} />
                   <span>XLM</span>
                 </label>
-                <p className="position-note">Estimated shares: <strong>{estShares}</strong> · Estimated payout: <strong>{estPayout}</strong></p>
+                <p className="position-note">Estimated payout (legacy settlement): <strong>{estimatedPayout === null ? '—' : `${formatAmount(estimatedPayout)} XLM`}</strong></p>
                 <button type="submit" className="button button-primary market-submit" disabled={busy || numericAmount <= 0}>Confirm position</button>
               </form>
             ) : canPredict && !isUserConnected && isUserSignedIn ? (
@@ -345,14 +346,10 @@ export default function MarketDetailPage({
               <p className="preview-note">This market is not accepting new positions.</p>
             )}
             {market.status === 0 && closed && !timedOut && (
-              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => {
-                Promise.resolve(onRequest(market.id)).then(() => onRefreshMarket?.(market.id));
-              }}>Request resolution</button>
+              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
             )}
             {canClaim && (
-              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => {
-                Promise.resolve(onClaim(market.id)).then(() => onRefreshMarket?.(market.id));
-              }}>
+              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
                 Claim {market.status === 2 ? 'payout' : 'refund'}
               </button>
             )}

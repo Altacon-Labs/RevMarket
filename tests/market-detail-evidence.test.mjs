@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createServer} from 'vite';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -66,6 +67,46 @@ test('the reachable market detail route renders the settlement outcome and local
   assert.match(html, /never uploaded/);
 });
 
+test('a settled v2 market offers a digest-bound evidence download instead of the v1 file verifier', async t => {
+  const server = await createServer({
+    root: frontendRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: {middlewareMode: true},
+  });
+  t.after(() => server.close());
+
+  const {default: MarketDetailPage} = await server.ssrLoadModule('/src/components/MarketDetailPage.jsx');
+  const bytes = Buffer.from(JSON.stringify({version: 2, network: 'testnet', marketAddress: FIXTURE_CONTRACT, decision: {outcome: 'No'}}));
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const v2Market = {
+    ...settledMarket(),
+    id: 997,
+    version: 2,
+    finalOutcome: 'No',
+    outcome: 'No',
+    evidence: Uint8Array.from(Buffer.from(digest, 'hex')),
+  };
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      {initialEntries: [{pathname: '/event/v2', hash: '#997', search: ''}]},
+      React.createElement(MarketDetailPage, {
+        markets: [v2Market],
+        positions: {},
+        now: 1793204800,
+        contractId: FIXTURE_CONTRACT,
+      }),
+    ),
+  );
+
+  assert.match(html, /data-testid="evidence-download"/);
+  assert.match(html, /Download v2 evidence package/);
+  assert.match(html, new RegExp(digest));
+  assert.match(html, /never re-serialized/);
+  assert.doesNotMatch(html, /type="file"/);
+});
+
 test('a refundable market explains that settlement evidence is not expected', async t => {
   const server = await createServer({
     root: frontendRoot,
@@ -93,4 +134,48 @@ test('a refundable market explains that settlement evidence is not expected', as
   assert.match(html, /Refund path/);
   assert.match(html, /does not require settlement evidence/);
   assert.doesNotMatch(html, /type="file"/);
+});
+
+
+test('market detail shows seven-decimal pool amounts separately from pool shares and legacy payout', async t => {
+  const server = await createServer({root: frontendRoot, logLevel: 'silent', appType: 'custom', server: {middlewareMode: true}});
+  t.after(() => server.close());
+  const {default: MarketDetailPage} = await server.ssrLoadModule('/src/components/MarketDetailPage.jsx');
+  const market = {
+    id: 1, question: 'Pool display regression fixture', kind: 'Event', asset: null,
+    threshold: 0n, closes_at: 2000n, deadline: 3000n, status: 0,
+    yes_pool: 900_000_000n, no_pool: 100_000_000n, outcome: 0,
+    confidence: 0, evidence: new Uint8Array(32),
+  };
+  const html = renderToStaticMarkup(React.createElement(MemoryRouter,
+    {initialEntries: [{pathname: '/event/pool', hash: '#1'}]},
+    React.createElement(MarketDetailPage, {
+      markets: [market], positions: {}, address: 'GUSER', authenticated: true,
+      now: 1000, previewMode: false,
+    })));
+  assert.match(html, /YES pool/);
+  assert.match(html, /90\.0000000 XLM/);
+  assert.match(html, /90\.00%/);
+  assert.match(html, /NO pool/);
+  assert.match(html, /10\.0000000 XLM/);
+  assert.match(html, /10\.00%/);
+  assert.match(html, /Estimated payout \(legacy settlement\)/);
+  assert.match(html, /11\.0000000 XLM/);
+});
+
+test('empty market detail keeps the empty pool state instead of inventing a 50 percent share', async t => {
+  const server = await createServer({root: frontendRoot, logLevel: 'silent', appType: 'custom', server: {middlewareMode: true}});
+  t.after(() => server.close());
+  const {default: MarketDetailPage} = await server.ssrLoadModule('/src/components/MarketDetailPage.jsx');
+  const market = {
+    id: 1, question: 'Empty pool fixture', kind: 'Event', asset: null,
+    threshold: 0n, closes_at: 2000n, deadline: 3000n, status: 0,
+    yes_pool: 0n, no_pool: 0n, outcome: 0, confidence: 0, evidence: new Uint8Array(32),
+  };
+  const html = renderToStaticMarkup(React.createElement(MemoryRouter,
+    {initialEntries: [{pathname: '/event/empty', hash: '#1'}]},
+    React.createElement(MarketDetailPage, {markets: [market], positions: {}, now: 1000})));
+  assert.match(html, /0\.0000000 XLM/);
+  assert.match(html, />—</);
+  assert.doesNotMatch(html, /50\.00%/);
 });

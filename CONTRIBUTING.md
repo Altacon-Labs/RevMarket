@@ -35,6 +35,7 @@ Install and validate the repo in a fresh environment:
 
 ```sh
 npm install
+npm run lint
 npm test
 npm run build
 npm run test:contracts
