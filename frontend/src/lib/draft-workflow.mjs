@@ -106,9 +106,146 @@ export function sourcesToTextarea(sources) {
     : '';
 }
 
+const FIELD_ALIASES = {
+  trading_close: 'tradingClose',
+  observation_time: 'observationTime',
+  resolution_deadline: 'resolutionDeadline',
+  yes_rule: 'yesRule',
+  no_rule: 'noRule',
+  equality_rule: 'equalityRule',
+  fallback_rule: 'fallbackRule',
+  unavailable_data_rule: 'unavailableDataRule',
+  policy_version: 'policyVersion',
+  implementation_version: 'implementationVersion',
+  fee_bps: 'feeBps',
+};
+
+function normalizeFieldMessage(value) {
+  if (typeof value === 'string') return value.trim();
+  if (Array.isArray(value)) {
+    return value.map(normalizeFieldMessage).filter(Boolean).join(' ');
+  }
+  if (value && typeof value === 'object') {
+    return normalizeFieldMessage(value.message ?? value.error ?? value.msg ?? '');
+  }
+  return '';
+}
+
+function normalizeFieldMap(map) {
+  const normalized = {};
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return normalized;
+  for (const [key, value] of Object.entries(map)) {
+    const message = normalizeFieldMessage(value);
+    if (message) normalized[FIELD_ALIASES[key] || key] = message;
+  }
+  return normalized;
+}
+
 export function draftFieldErrors(error) {
-  const fields = error?.body?.fields;
-  return fields && typeof fields === 'object' && !Array.isArray(fields) ? fields : {};
+  const body = error?.body && typeof error.body === 'object' && !Array.isArray(error.body)
+    ? error.body
+    : {};
+  const fields = body.fields ?? error?.fields;
+  if (fields && typeof fields === 'object' && !Array.isArray(fields)) {
+    return normalizeFieldMap(fields);
+  }
+  const errors = body.errors ?? error?.errors;
+  if (Array.isArray(errors)) {
+    const normalized = {};
+    for (const entry of errors) {
+      if (!entry || typeof entry !== 'object') continue;
+      const key = entry.field || entry.path || entry.rule;
+      const message = normalizeFieldMessage(entry.message ?? entry.error ?? entry.msg ?? entry);
+      if (key && message) normalized[FIELD_ALIASES[key] || key] = message;
+    }
+    return normalized;
+  }
+  if (errors && typeof errors === 'object') {
+    return normalizeFieldMap(errors);
+  }
+  const ruleErrors = body.rules ?? error?.rules;
+  if (ruleErrors && typeof ruleErrors === 'object' && !Array.isArray(ruleErrors)) {
+    return normalizeFieldMap(ruleErrors);
+  }
+  return {};
+}
+
+// Backend draft save validation currently returns a single explicit message
+// without a structured `fields` object. Map that message to the field it names
+// so the creator can see which input/rule failed.
+export function inferDraftFieldErrors(message) {
+  if (typeof message !== 'string' || message.trim() === '') return {};
+  const rules = [
+    ['question', /\bquestion\b/i],
+    ['yesRule', /\b(yesRule|yes_rule|yes resolution)\b/i],
+    ['noRule', /\b(noRule|no_rule|no resolution)\b/i],
+    ['equalityRule', /\b(equalityRule|equality_rule|equality rule)\b/i],
+    ['unavailableDataRule', /\b(unavailableDataRule|unavailable_data_rule|unavailable[- ]data)\b/i],
+    ['observationTime', /\b(observationTime|observation_time|observation time)\b/i],
+    ['resolutionDeadline', /\b(resolutionDeadline|resolution_deadline|resolution deadline)\b/i],
+    ['tradingClose', /\b(tradingClose|trading_close|trading close)\b/i],
+    ['sources', /\bsources?\b/i],
+    ['collateral', /\bcollateral\b/i],
+    ['feeBps', /\b(feeBps|fee_bps|fee basis points)\b/i],
+  ];
+  const fields = {};
+  for (const [field, pattern] of rules) {
+    if (pattern.test(message)) fields[field] = message.trim();
+  }
+  return fields;
+}
+
+// Classify a failed draft save so the UI can keep all creator inputs intact,
+// show field/rule errors for invalid input, and show a separate reload/compare
+// notice for stale-revision conflicts.
+export function classifyDraftSaveError(error = {}) {
+  const status = Number(error?.status) || 0;
+  const body = error?.body && typeof error.body === 'object' && !Array.isArray(error.body)
+    ? error.body
+    : {};
+  const code = body.code || error?.code;
+  const message = body.error || error?.message || 'The proposal could not be saved.';
+
+  if (status === 409 && code === 'revision_conflict') {
+    return {
+      kind: 'conflict',
+      status,
+      code,
+      fields: {},
+      fieldNames: [],
+      conflict: {
+        currentRevisionId: body.currentRevisionId ?? error?.currentRevisionId ?? null,
+        currentRevisionNumber: body.currentRevisionNumber ?? error?.currentRevisionNumber ?? null,
+      },
+      message,
+    };
+  }
+
+  if (status === 400 || status === 422) {
+    let fields = draftFieldErrors(error);
+    if (Object.keys(fields).length === 0) {
+      fields = inferDraftFieldErrors(message);
+    }
+    return {
+      kind: 'validation',
+      status,
+      code,
+      fields,
+      fieldNames: Object.keys(fields),
+      conflict: null,
+      message,
+    };
+  }
+
+  return {
+    kind: 'error',
+    status,
+    code,
+    fields: draftFieldErrors(error),
+    fieldNames: Object.keys(draftFieldErrors(error)),
+    conflict: null,
+    message,
+  };
 }
 
 export function getDraftActionAvailability(status) {
