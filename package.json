@@ -31,7 +31,8 @@
     "resolve": "npm run resolve --workspace service",
     "demo": "node scripts/demo.mjs",
     "evidence:export": "node scripts/export-evidence.mjs",
-    "evidence:drill": "node scripts/evidence-drill.mjs"
+    "evidence:drill": "node scripts/evidence-drill.mjs",
+    "evidence:worker-drill": "node --experimental-sqlite scripts/worker-recovery-drill.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
