@@ -80,14 +80,17 @@ export function decisionErrorFeedback(error) {
   return error?.body?.error || message || 'The decision could not be submitted.';
 }
 
-export function buildReviewPayload({decision, reason = '', expiryInput = '', expectedRevisionId} = {}, nowSeconds = Math.floor(Date.now() / 1000)) {
+export function buildReviewPayload({decision, reason = '', expiryInput = '', expectedRevisionId, conflictDisclosure} = {}, nowSeconds = Math.floor(Date.now() / 1000)) {
   if (!Number.isSafeInteger(expectedRevisionId) || expectedRevisionId <= 0) {
     throw new Error('Open the saved revision before submitting a decision.');
   }
   if (!['changes_requested', 'rejected', 'approved'].includes(decision)) {
     throw new Error('Choose request changes, reject, or approve.');
   }
-  const payload = {decision, reason: String(reason).trim(), expectedRevisionId};
+  if (!['no_known_conflict', 'conflict_disclosed'].includes(conflictDisclosure)) {
+    throw new Error('Complete the conflict-of-interest attestation before submitting a decision.');
+  }
+  const payload = {decision, reason: String(reason).trim(), expectedRevisionId, conflictDisclosure};
   if (decision === 'approved') {
     const expiry = parseUtcSeconds(expiryInput);
     if (expiry === null || expiry <= nowSeconds) {
@@ -106,6 +109,7 @@ export function latestDecision(reviews = []) {
     reason: review.reason || '',
     revisionId: review.revisionId ?? null,
     reviewerWallet: review.reviewerWallet || '',
+    conflictDisclosure: review.conflictDisclosure || 'not_attested',
     expiry: review.expiry ?? null,
     expiryLabel: formatUtcSeconds(review.expiry),
     createdAt: review.createdAt ?? null,

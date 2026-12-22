@@ -4,7 +4,7 @@ export function openStore(filename) {
   const db=new DatabaseSync(filename);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;');
   const version=db.prepare('PRAGMA user_version').get().user_version;
-  if(version>5){db.close();throw new Error('Database schema is newer than this backend');}
+  if(version>6){db.close();throw new Error('Database schema is newer than this backend');}
   if(version===0) db.exec(`
     BEGIN;
     CREATE TABLE users(wallet TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_login INTEGER NOT NULL);
@@ -172,6 +172,12 @@ export function openStore(filename) {
     ALTER TABLE publication_intents ADD COLUMN rules_digest_version TEXT NOT NULL DEFAULT 'legacy.revision_content_hash';
     ALTER TABLE publication_intents ADD COLUMN rules_json TEXT;
     PRAGMA user_version=5;
+    COMMIT;
+  `);
+  if(db.prepare('PRAGMA user_version').get().user_version===5) db.exec(`
+    BEGIN;
+    ALTER TABLE review_decisions ADD COLUMN conflict_disclosure TEXT NOT NULL DEFAULT 'not_attested' CHECK(conflict_disclosure IN ('not_attested','no_known_conflict','conflict_disclosed'));
+    PRAGMA user_version=6;
     COMMIT;
   `);
   return db;

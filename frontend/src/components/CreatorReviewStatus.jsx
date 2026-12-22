@@ -70,6 +70,7 @@ export default function CreatorReviewStatus() {
               {' · '}Revision #{row.revisionNumber ?? row.decision.revisionId ?? '?'}
             </p>
             <p className="form-note" style={{margin: 0}}>Reason: {row.decision.reason || 'No reason provided.'}</p>
+            <p className="form-note" style={{margin: 0}}>Reviewer conflict disclosure: {row.decision.conflictDisclosure === 'conflict_disclosed' ? 'Conflict disclosed by reviewer' : row.decision.conflictDisclosure === 'no_known_conflict' ? 'Reviewer attested no known conflict' : 'Not attested (legacy decision)'}. This is a self-attestation, not on-chain proof of independence.</p>
             {row.decision.decision === 'approved' && (
               <p className="form-note" style={{margin: 0}}>Approval expiry: {row.decision.expiryLabel}</p>
             )}
