@@ -65,7 +65,34 @@ async function navigate(page, path) {
 }
 
 async function confirmTransactionPreview(page) {
-  await page.getByTestId('transaction-preview').waitFor();
+  const dialog = page.getByTestId('transaction-preview');
+  await dialog.waitFor();
+  if (await page.evaluate(() => window.innerWidth <= 760)) {
+    const layout = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="transaction-preview"]');
+      const actions = panel?.querySelector('.dialog-actions');
+      const buttons = [...(actions?.querySelectorAll('button') || [])];
+      const rect = element => {
+        const box = element.getBoundingClientRect();
+        return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height};
+      };
+      return {
+        viewport: {width: window.innerWidth, height: window.innerHeight},
+        panel: panel ? rect(panel) : null,
+        actions: actions ? rect(actions) : null,
+        buttons: buttons.map(rect),
+      };
+    });
+    if (!layout.panel || layout.panel.left < 0 || layout.panel.right > layout.viewport.width) {
+      throw new Error(`Mobile transaction dialog exceeds viewport: ${JSON.stringify(layout)}`);
+    }
+    if (layout.buttons.length !== 2 || layout.buttons.some(button =>
+      button.height < 40 || button.left < 0 || button.right > layout.viewport.width ||
+      button.top < 0 || button.bottom > layout.viewport.height
+    )) {
+      throw new Error(`Mobile transaction confirm/cancel controls are not fully visible and tappable: ${JSON.stringify(layout)}`);
+    }
+  }
   await page.getByRole('button', {name: 'Confirm and sign in Freighter'}).click();
 }
 
@@ -523,13 +550,15 @@ try {
   await confirmTransactionPreview(page);
   await page.getByText(/Confirmed: fixture-claim-2/).waitFor();
 
-  // Wallet rejection must remain visible and must not create a position.
+  // Wallet rejection and cancellation remain reachable on a narrow touch viewport.
+  await page.setViewportSize({width: 320, height: 700});
   await navigate(page, '/event/will-browser-fixture-reject-a-wallet-signature#3');
   await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.rejectNextSign = true; });
   await page.getByRole('button', {name: 'Confirm position'}).click();
   await confirmTransactionPreview(page);
   await page.locator('.status-message').getByText(/Wallet signature declined/).waitFor();
   await page.getByRole('button', {name: 'Cancel'}).click();
+  await page.setViewportSize({width: 1280, height: 900});
 
   // A reviewer API outage is surfaced as an error rather than a false successful refresh.
   await switchWallet(page, admin.publicKey());
