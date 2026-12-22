@@ -4251,6 +4251,16 @@ a {
   padding-top: 12px;
 }
 
+.evidence-download {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+
+.evidence-download .button {
+  min-height: 44px;
+}
+
 .evidence-file {
   display: grid;
   gap: 8px;
@@ -4483,4 +4493,162 @@ a {
 
 .guidance-panel .form-error {
   margin-top: 8px;
+}
+
+
+/* Mobile-first onboarding and transaction review safeguards (issue #121). */
+@media (max-width: 760px) {
+  .dialog-backdrop {
+    align-items: end;
+    padding: 8px 8px max(8px, env(safe-area-inset-bottom));
+  }
+
+  .dialog-panel {
+    width: 100%;
+    max-height: min(88dvh, 760px);
+    padding: 16px;
+    overscroll-behavior: contain;
+  }
+
+  .dialog-heading {
+    position: sticky;
+    z-index: 1;
+    top: -16px;
+    margin: -16px -16px 16px;
+    padding: 16px;
+    background: #15181b;
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  .dialog-heading h2 {
+    font-size: 18px;
+    line-height: 1.3;
+  }
+
+  .dialog-actions {
+    position: sticky;
+    z-index: 1;
+    bottom: -16px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin: 16px -16px -16px;
+    padding: 12px 16px max(12px, env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: #15181b;
+  }
+
+  .dialog-actions .button {
+    min-width: 0;
+    min-height: 44px;
+    padding: 8px 10px;
+    white-space: normal;
+    line-height: 1.35;
+  }
+
+  .guidance-panel,
+  .guidance-reopen {
+    min-width: 0;
+    padding: 16px;
+  }
+
+  .guidance-heading {
+    align-items: stretch;
+    gap: 12px;
+  }
+
+  .guidance-heading > div {
+    min-width: 0;
+  }
+
+  .guidance-heading > .button {
+    flex: 0 0 auto;
+    align-self: start;
+  }
+
+  .guidance-reopen {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .guidance-reopen > .button {
+    align-self: start;
+    min-height: 44px;
+  }
+
+  .guidance-step {
+    min-width: 0;
+    padding: 12px;
+  }
+
+  .guidance-step-copy,
+  .guidance-step-copy > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .session-onboarding-help,
+  .session-onboarding-help > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    gap: 8px;
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .brand-cluster {
+    min-width: 0;
+  }
+
+  .brand {
+    flex: 0 1 auto;
+    font-size: 14px;
+  }
+
+  .topbar-actions {
+    flex: 0 1 auto;
+    gap: 4px;
+  }
+
+  .topbar-actions .auth-action {
+    min-height: 40px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+
+  .wallet-button {
+    max-width: 148px;
+    min-height: 40px;
+    gap: 5px;
+    font-size: 11px;
+  }
+
+  .wallet-button > span:not(.wallet-dot):not(.wallet-caret-icon) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dialog-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .dialog-actions .button {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dialog-panel,
+  .dialog-actions,
+  .guidance-panel,
+  .guidance-reopen {
+    scroll-behavior: auto;
+    transition: none;
+  }
 }

@@ -3,8 +3,14 @@ import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
 const pages = {
   'how-to-use': {
-    eyebrow: 'GUIDE', title: 'How to use RevMarket', intro: 'Browse a market, read its terms, and connect Freighter only when you are ready to authorize a Stellar Testnet transaction.',
-    sections: [['Browse markets', 'Use the market categories or search to find a question. Open a market to review its close time, pool sizes, and resolution notes.'], ['Sign in or connect a wallet', 'Privy sign-in creates a RevMarket account using email OTP or supported web3 wallets. Freighter is a separate connection used to sign Stellar transactions.'], ['Take a position', 'On a deployed market, choose YES or NO, enter a test XLM amount, and review the transaction in Freighter. Never approve a transaction you do not understand.'], ['Resolution and claims', 'Markets are resolved by the configured operator. If the resolution deadline expires, eligible positions may claim a refund according to the contract.']],
+    eyebrow: 'GUIDE', title: 'How to use RevMarket', intro: 'Browse markets in safe read-only mode, verify Freighter is set to Stellar Testnet (Test Net), and approve transactions only when ready.',
+    sections: [
+      ['Browse markets (read-only)', 'Use the market categories or search to find a question. Market browsing and contract reads work without a wallet, and remain safely read-only if Freighter is connected on another network.'],
+      ['Stellar Testnet requirement & Freighter switching', 'RevMarket operates on Stellar Testnet only — Mainnet and real funds are blocked. Freighter does not let web apps silently switch your network: open the Freighter extension, go to Settings or the network menu, select Test Net (Stellar Testnet), and click "Check Freighter network". A requested switch is never treated as active until Freighter reports Stellar Testnet back to the app.'],
+      ['Sign in or connect a wallet', 'Privy sign-in creates a RevMarket account using email OTP or supported web3 wallets. Freighter is a separate connection used to sign Stellar Testnet transactions and optional off-chain sessions.'],
+      ['Take a position', 'On a deployed Testnet market, choose YES or NO, enter a test XLM amount, and review the transaction in Freighter. Writes are blocked whenever Freighter reports an unsupported or unreadable network.'],
+      ['Resolution and claims', 'Markets are resolved by the configured operator. If the resolution deadline expires, eligible positions may claim a refund according to the contract.'],
+    ],
   },
   'how-it-works': {
     eyebrow: 'PROTOCOL', title: 'How RevMarket works', intro: 'RevMarket is a binary prediction-market prototype using a Soroban escrow contract and an operator-run resolution service.',

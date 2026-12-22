@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createServer} from 'vite';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
@@ -64,6 +65,46 @@ test('the reachable market detail route renders the settlement outcome and local
   assert.match(html, /aria-describedby="evidence-file-help"/);
   assert.match(html, /id="evidence-file-help"/);
   assert.match(html, /never uploaded/);
+});
+
+test('a settled v2 market offers a digest-bound evidence download instead of the v1 file verifier', async t => {
+  const server = await createServer({
+    root: frontendRoot,
+    logLevel: 'silent',
+    appType: 'custom',
+    server: {middlewareMode: true},
+  });
+  t.after(() => server.close());
+
+  const {default: MarketDetailPage} = await server.ssrLoadModule('/src/components/MarketDetailPage.jsx');
+  const bytes = Buffer.from(JSON.stringify({version: 2, network: 'testnet', marketAddress: FIXTURE_CONTRACT, decision: {outcome: 'No'}}));
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const v2Market = {
+    ...settledMarket(),
+    id: 997,
+    version: 2,
+    finalOutcome: 'No',
+    outcome: 'No',
+    evidence: Uint8Array.from(Buffer.from(digest, 'hex')),
+  };
+  const html = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      {initialEntries: [{pathname: '/event/v2', hash: '#997', search: ''}]},
+      React.createElement(MarketDetailPage, {
+        markets: [v2Market],
+        positions: {},
+        now: 1793204800,
+        contractId: FIXTURE_CONTRACT,
+      }),
+    ),
+  );
+
+  assert.match(html, /data-testid="evidence-download"/);
+  assert.match(html, /Download v2 evidence package/);
+  assert.match(html, new RegExp(digest));
+  assert.match(html, /never re-serialized/);
+  assert.doesNotMatch(html, /type="file"/);
 });
 
 test('a refundable market explains that settlement evidence is not expected', async t => {
