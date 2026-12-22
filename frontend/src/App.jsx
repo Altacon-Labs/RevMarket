@@ -9,6 +9,7 @@ import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeC
 import {createdMarketId, describeEscrow, prepareLegacyCreate, withLegacyArtwork} from './lib/legacy-create.mjs';
 import {attachFeeEstimate, buildInvocation, buildTransactionIntent, validateTransactionIntent} from './lib/transaction-intent.mjs';
 import {MOCK_MARKETS} from './lib/mock-data.mjs';
+import NetworkGuidanceBanner from './components/NetworkGuidanceBanner.jsx';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import StatsBar from './components/StatsBar.jsx';
@@ -85,7 +86,6 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const currentAddress = useRef(address);
   currentAddress.current = address;
   const [promptDismissed, setPromptDismissed] = useState(false);
-  const autoConnectAttempted = useRef(false);
   const [activitySession, setActivitySession] = useState(null);
   const [positionCoverage, setPositionCoverage] = useState({complete: true, hasGaps: false, extraCount: 0});
 
@@ -97,29 +97,44 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     return () => {active = false;};
   }, [address]);
 
-  // Auto-connect Freighter for returning users or upon Privy authentication
+  // Auto-connect Freighter for returning users who already authorized this origin
   useEffect(() => {
     let cancelled = false;
     async function checkAutoConnect() {
       if (address) return;
       try {
-        const existing = await getExistingAddress();
-        if (!cancelled && existing) {
-          setAddress(existing);
-        } else if (authenticated && !autoConnectAttempted.current && !promptDismissed) {
-          autoConnectAttempted.current = true;
-          try {
-            const connected = await connect();
-            if (!cancelled && connected) setAddress(connected);
-          } catch {
-            // User can still connect via topbar button or banner
-          }
+        const existing = await getExistingWalletState();
+        if (!cancelled && existing.address) {
+          setAddress(existing.address);
+          setObservedNetwork(existing.observed);
+          setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, existing.observed));
         }
       } catch {}
     }
     checkAutoConnect();
     return () => { cancelled = true; };
-  }, [authenticated, address, promptDismissed]);
+  }, [address]);
+
+  // Observe live Freighter account/network changes while connected
+  useEffect(() => {
+    if (!address) return;
+    return watchWallet(({address: nextAddress, observed}) => {
+      if (nextAddress && nextAddress !== currentAddress.current) {
+        setAddress(nextAddress);
+        setPositions({});
+        setObservedNetwork(observed);
+        setSwitchRequest(createIdleSwitchRequest());
+        setMessage(
+          observed.supported
+            ? 'Freighter account changed. Observed network: Stellar Testnet.'
+            : `Freighter account changed in read-only mode. Observed: ${observed.label}. Switch Freighter to Stellar Testnet to enable writes.`,
+        );
+        return;
+      }
+      setObservedNetwork(observed);
+      setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, observed));
+    });
+  }, [address]);
 
   async function refresh(isInitial = false) {
     if (isInitial) {
@@ -207,6 +222,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   async function send(method, args) {
     if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
     if (!address) throw new Error('Connect Freighter first');
+    if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
     await checkWallet(address);
     setMessage('Review the transaction in Freighter; awaiting confirmation…');
     const result = await client.write(address, signer(address), method, args);
@@ -375,14 +391,35 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   }, [transactionPreview?.id, transactionPreview?.status, address]);
 
   async function connectWallet() {
-    const wallet = await connect();
+    const {address: wallet, observed} = await connectWithNetwork();
     setAddress(wallet);
-    setMessage('Wallet connected to Stellar Testnet.');
+    setObservedNetwork(observed);
+    setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, observed));
+    setMessage(
+      observed.supported
+        ? 'Wallet connected. Observed network: Stellar Testnet.'
+        : `Wallet connected in read-only mode. Observed: ${observed.label}. Switch Freighter to Test Net (Stellar Testnet) to enable writes.`,
+    );
+  }
+
+  async function checkFreighterNetwork() {
+    if (checkingNetwork) return;
+    setCheckingNetwork(true);
+    try {
+      const {observed, switchRequest: nextRequest} = await requestFreighterTestnetSwitch();
+      setObservedNetwork(observed);
+      setSwitchRequest(nextRequest);
+      setMessage(nextRequest.message);
+    } finally {
+      setCheckingNetwork(false);
+    }
   }
 
   async function disconnectWallet() {
     setAddress('');
     setPositions({});
+    setObservedNetwork(classifyNetworkDetails(null));
+    setSwitchRequest(createIdleSwitchRequest());
     setPositionCoverage({complete: true, hasGaps: false, extraCount: 0});
     await logoutActivity().catch(() => {});
     setMessage('Wallet disconnected.');
@@ -406,6 +443,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   async function createMarket({kind, category, question, asset, target, closes, description, imageFile}) {
     const prepared = prepareLegacyCreate({kind, category, question, asset, target, closes, description, hasArtwork: Boolean(imageFile)}, {now: Math.floor(Date.now() / 1000)});
     if (!address) throw new Error('Connect Freighter first');
+    if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
 
     let imageCid = '';
     if (imageFile) {
@@ -511,7 +549,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   };
 
   return <div className="app-shell">
-    <Header address={address} busy={busy} previewMode={previewMode} search={search} onSearch={setSearch} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(value => !value)} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onLogin={onLogin} onLogout={logoutApp} authenticated={authenticated} authEnabled={privyEnabled && ready} onActivity={() => navigate('activity')} onCreate={() => setShowCreate(true)} notifications={notifications} onNavigate={navigate} />
+    <Header address={address} busy={busy} previewMode={previewMode} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} search={search} onSearch={setSearch} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(value => !value)} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onLogin={onLogin} onLogout={logoutApp} authenticated={authenticated} authEnabled={privyEnabled && ready} onActivity={() => navigate('activity')} onCreate={() => setShowCreate(true)} notifications={notifications} onNavigate={navigate} />
     <div className={`workspace${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
       <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} />
       <main className="main-content">
@@ -548,15 +586,15 @@ export default function App({privyEnabled = false, ready = false, authenticated 
           <Route path="/markets" element={<><div className="page-heading"><div><p className="eyebrow">PREDICTION MARKETS</p><h1>Prediction markets</h1></div></div><MarketGrid {...marketProps} showLiveRow /></>} />
           <Route path="/markets/price" element={<><div className="page-heading"><div><p className="eyebrow">PRICE MARKETS</p><h1>Price markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Price')} /></>} />
           <Route path="/markets/event" element={<><div className="page-heading"><div><p className="eyebrow">EVENT MARKETS</p><h1>Event markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Event')} /></>} />
-          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} authenticated={authenticated} onConnect={() => runAction(connectWallet)} onLogin={onLogin} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
-          <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
-          <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
-          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authenticated={authenticated} authEnabled={privyEnabled && ready} onLogin={onLogin} onConnect={() => runAction(connectWallet)} />} />
+          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} authenticated={authenticated} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} onLogin={onLogin} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
+          <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} writesBlocked={writesBlocked} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
+          <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
+          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authenticated={authenticated} authEnabled={privyEnabled && ready} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onConnect={() => runAction(connectWallet)} />} />
           <Route path="/drafts/:draftId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/drafts/:draftId/revisions/:revisionId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/publication-intents/:intentId" element={<PublicationIntentPage now={now} />} />
           <Route path="/review-queue" element={<ReviewerQueuePage />} />
-          <Route path="/settings" element={<SettingsPage address={address} busy={busy} authenticated={authenticated} authEnabled={privyEnabled && ready} user={user} contractId={env.VITE_CONTRACT_ID} rpcUrl={env.VITE_RPC_URL || 'https://soroban-testnet.stellar.org'} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} />} />
+          <Route path="/settings" element={<SettingsPage address={address} busy={busy} authenticated={authenticated} authEnabled={privyEnabled && ready} user={user} contractId={env.VITE_CONTRACT_ID} rpcUrl={env.VITE_RPC_URL || 'https://soroban-testnet.stellar.org'} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} />} />
           <Route path="/how-to-use" element={<InfoPage page="how-to-use" />} />
           <Route path="/how-it-works" element={<InfoPage page="how-it-works" />} />
           <Route path="/terms" element={<InfoPage page="terms" />} />

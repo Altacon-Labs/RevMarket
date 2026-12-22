@@ -151,6 +151,19 @@ async function publish(realOut, digest, bytes) {
   }
 }
 
+// Read-only retrieval of the exact stored bytes for digest-scoped serving.
+// Unlike exportEvidence, this accepts any evidence package version because the
+// digest commitment binds the bytes; schema-specific checks stay with the caller.
+export async function readEvidenceBytes({root, digest, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) fail('INVALID_ARGUMENT', 'maxBytes must be a positive integer');
+  const realRoot = await resolveDirectory(root, 'Evidence root', 'ROOT_NOT_FOUND', 'ROOT_NOT_DIRECTORY');
+  const bytes = await readCandidate(realRoot, digest, maxBytes);
+  const actual = sha256(bytes);
+  if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
+  return bytes;
+}
+
 export async function exportEvidence({root, digest, out, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
   // 1. Validate the identifier before any filesystem access.
   if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');
