@@ -864,8 +864,9 @@ export async function getReviewQueue({signal} = {}) {
   return result.queue;
 }
 
-export async function submitReview(draftId, {decision, reason, expiry, expectedRevisionId}) {
+export async function submitReview(draftId, {decision, reason, reasonCategory, expiry, expectedRevisionId}) {
   const body = {decision, reason, expectedRevisionId};
+  if (reasonCategory !== undefined) body.reasonCategory = reasonCategory;
   if (expiry !== undefined) body.expiry = expiry;
   return await api(`/drafts/${draftId}/review`, {method: 'POST', body});
 }
