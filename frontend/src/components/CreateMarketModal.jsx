@@ -24,6 +24,7 @@ import {
   withdrawDraft,
 } from '../lib/backend.mjs';
 import {fetchRulesDigest} from '../lib/draft-workflow.mjs';
+import {BOUNDARY_EXAMPLES, EQUALITY_EXAMPLES, validateEqualityRule} from '../lib/rule-boundaries.mjs';
 import {
   buildDraftPayload,
   defaultCloseInput,
@@ -958,6 +959,12 @@ export default function CreateMarketModal({
   }
 
   async function submitForReview() {
+    const equalityError = validateEqualityRule(draftForm.equalityRule);
+    if (equalityError) {
+      setFieldErrors(previous => ({...previous, equalityRule: equalityError}));
+      setError('Fix the ambiguous equality rule before submitting for review.');
+      return;
+    }
     const timingErrors = validateDraftTiming({
       tradingClose: draftPayload.tradingClose,
       observationTime: draftPayload.observationTime,
@@ -1339,11 +1346,39 @@ export default function CreateMarketModal({
           </label>
           <div className="form-row">
             <label>Equality rule <span className="field-optional">Optional</span>
-              <input name="equalityRule" value={draftForm.equalityRule || ''} onChange={event => updateDraftField('equalityRule', event.target.value)} />
+              <input name="equalityRule" value={draftForm.equalityRule || ''} onChange={event => updateDraftField('equalityRule', event.target.value)} placeholder="If exactly equal to $100, resolve NO." aria-invalid={Boolean(fieldErrors.equalityRule)} aria-describedby={fieldErrors.equalityRule ? 'equalityRule-error' : undefined} />
+              <FieldError name="equalityRule" errors={fieldErrors} />
             </label>
             <label>Fallback rule <span className="field-optional">Optional</span>
               <input name="fallbackRule" value={draftForm.fallbackRule || ''} onChange={event => updateDraftField('fallbackRule', event.target.value)} />
             </label>
+          </div>
+          <div className="form-note" aria-label="Equality and boundary examples" style={{fontSize: '12px', lineHeight: '18px', display: 'grid', gap: '6px'}}>
+            <p style={{margin: 0}}>Boundary examples at a $100 threshold. Choose exclusive or inclusive wording explicitly; an ambiguous equality rule blocks submission.</p>
+            <table style={{borderCollapse: 'collapse', textAlign: 'left', width: '100%'}}>
+              <thead>
+                <tr>
+                  <th scope="col" style={{padding: '2px 8px 2px 0'}}>Rule wording</th>
+                  <th scope="col" style={{padding: '2px 8px'}}>Below $100</th>
+                  <th scope="col" style={{padding: '2px 8px'}}>Exactly $100</th>
+                  <th scope="col" style={{padding: '2px 0 2px 8px'}}>Above $100</th>
+                </tr>
+              </thead>
+              <tbody>
+                {BOUNDARY_EXAMPLES.map(example => (
+                  <tr key={example.id}>
+                    <th scope="row" style={{fontWeight: 500, padding: '2px 8px 2px 0'}}>{example.wording}</th>
+                    <td style={{padding: '2px 8px'}}>{example.truthTable.below}</td>
+                    <td style={{padding: '2px 8px'}}>{example.truthTable.equal}</td>
+                    <td style={{padding: '2px 0 2px 8px'}}>{example.truthTable.above}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p style={{margin: 0}}>
+              Equality rule examples: {EQUALITY_EXAMPLES.map(example => `“${example.wording}”`).join(' · ')}.
+            </p>
+            <p style={{margin: 0}}>These examples are wording guidance only and do not change contract resolution semantics.</p>
           </div>
         </fieldset>
 
