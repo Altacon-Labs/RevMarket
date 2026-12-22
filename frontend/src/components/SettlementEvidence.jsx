@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import {MAX_EVIDENCE_BYTES, digestOfMarket, verifyEvidenceBytes} from '../lib/evidence-verify.mjs';
+import {downloadEvidencePackage, isV2Market} from '../lib/evidence-download.mjs';
 import TimestampContext from './TimestampContext.jsx';
 
 const FIELD_LABELS = {
@@ -12,6 +13,14 @@ const FIELD_LABELS = {
 function outcomeText(market, settled, refundable) {
   if (refundable && !settled) return 'Refund path';
   if (!settled) return 'Pending settlement';
+  if (isV2Market(market)) {
+    const raw = market?.finalOutcome ?? market?.outcome;
+    const value = typeof raw === 'string' ? raw.trim().toLowerCase() : raw;
+    if (value === 'yes' || value === 0) return 'YES';
+    if (value === 'no' || value === 1) return 'NO';
+    if (value === 'invalid' || value === 2) return 'INVALID';
+    return 'Not recorded';
+  }
   if (market?.outcome === 0) return 'YES';
   if (market?.outcome === 1) return 'NO';
   return 'Not recorded';
@@ -51,21 +60,49 @@ function resultView(result) {
   }
 }
 
+function downloadView(result) {
+  switch (result?.status) {
+    case 'ok':
+      return {tone: 'ok', text: `Evidence package downloaded. The saved file hashes to ${result.digest} and was not re-serialized.`};
+    case 'integrity':
+    case 'too-large':
+    case 'empty':
+    case 'invalid-digest':
+    case 'zero-digest':
+    case 'unavailable':
+    case 'retrieval-failed':
+    case 'read-error':
+    case 'save-failed':
+    case 'unsupported':
+    case 'aborted':
+      return {tone: 'bad', text: result.message || 'Evidence could not be downloaded.'};
+    default:
+      return {tone: 'bad', text: result?.message || 'Evidence download failed. No file was saved.'};
+  }
+}
+
 export default function SettlementEvidence({market, contractId, refundable = false}) {
   const [result, setResult] = useState(null);
   const [fileName, setFileName] = useState('');
   const [busy, setBusy] = useState(false);
+  const [downloadResult, setDownloadResult] = useState(null);
+  const [downloadBusy, setDownloadBusy] = useState(false);
   const inputRef = useRef(null);
 
   useEffect(() => {
     setResult(null);
     setFileName('');
     setBusy(false);
+    setDownloadResult(null);
+    setDownloadBusy(false);
     if (inputRef.current) inputRef.current.value = '';
   }, [market?.id]);
 
   const digest = digestOfMarket(market);
-  const settled = market?.status === 2 && !refundable;
+  const v2 = isV2Market(market);
+  const settled = !refundable && (market?.status === 2 || (v2 && (
+    market?.finalized === true || ['finalized', 'settled'].includes(String(market?.status || '').toLowerCase())
+  )));
 
   async function selectFile(event) {
     const file = event.target.files?.[0];
@@ -91,8 +128,23 @@ export default function SettlementEvidence({market, contractId, refundable = fal
     }
   }
 
+  async function downloadEvidence() {
+    if (digest.state !== 'available') return;
+    setResult(null);
+    setDownloadResult(null);
+    setDownloadBusy(true);
+    try {
+      setDownloadResult(await downloadEvidencePackage({digest: digest.hex}));
+    } catch {
+      setDownloadResult({status: 'error', message: 'Evidence download failed unexpectedly. No file was saved.'});
+    } finally {
+      setDownloadBusy(false);
+    }
+  }
+
   const outcome = outcomeText(market, settled, refundable);
   const view = result ? resultView(result) : null;
+  const downloaded = downloadResult ? downloadView(downloadResult) : null;
 
   return (
     <section className="detail-panel settlement-evidence" data-testid="settlement-evidence" aria-labelledby="settlement-evidence-title">
@@ -136,7 +188,31 @@ export default function SettlementEvidence({market, contractId, refundable = fal
         </p>
       )}
 
-      {settled && digest.state === 'available' && (
+      {settled && digest.state === 'available' && v2 && (
+        <div className="evidence-download">
+          <button
+            type="button"
+            className="button button-secondary"
+            onClick={downloadEvidence}
+            disabled={downloadBusy}
+            aria-describedby="evidence-download-help"
+            data-testid="evidence-download"
+          >
+            {downloadBusy ? 'Downloading v2 evidence…' : 'Download v2 evidence package'}
+          </button>
+          <p id="evidence-download-help" className="settlement-evidence__note">
+            Downloads the exact stored v2 evidence bytes as <code>{digest.hex}.json</code> and checks their SHA-256 against the on-chain digest before saving. The bytes are never re-serialized.
+          </p>
+          {downloadBusy && <p className="settlement-evidence__note" role="status">Retrieving and verifying evidence…</p>}
+          {downloaded && (
+            <p className={`evidence-result is-${downloaded.tone}`} role={downloaded.tone === 'ok' ? 'status' : 'alert'}>
+              {downloaded.text}
+            </p>
+          )}
+        </div>
+      )}
+
+      {settled && digest.state === 'available' && !v2 && (
         <>
           <label className="evidence-file">
             <span>Select the exported v1 evidence JSON</span>
