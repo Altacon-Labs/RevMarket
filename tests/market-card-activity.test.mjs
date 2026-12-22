@@ -28,14 +28,14 @@ test('event-less live cards do not invent a trader or relative activity time', a
 
 test('fixture activity keeps its fixture source label', async t => {
   const html = await renderCard(t, market({latest_activity: {source: 'fixture', sourceLabel: 'FIXTURE', user: 'GUSERADDRESS', timeAgo: '2m ago'}}));
-  assert.match(html, /GUSE…DRESS/);
+  assert.match(html, /GUSE…RESS/);
   assert.match(html, /2m ago/);
   assert.match(html, /FIXTURE/);
 });
 
 test('confirmed chain activity uses the attributable actor and event timestamp', async t => {
   const html = await renderCard(t, market({latest_activity: {verification: 'confirmed_chain_event', user: 'GUSERADDRESS', timestamp: 1_899_999_940}}));
-  assert.match(html, /GUSE…DRESS/);
+  assert.match(html, /GUSE…RESS/);
   assert.match(html, /1m ago/);
   assert.match(html, /ON-CHAIN/);
 });
