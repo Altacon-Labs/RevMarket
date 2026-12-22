@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   buildReviewPayload,
   decisionAvailability,
+  diffRevisions,
   decisionErrorFeedback,
   formatUtcSeconds,
   latestDecision,
@@ -83,4 +84,23 @@ test('saved revision summary uses the exact stored rules and sources', () => {
   assert.deepEqual(summary.sources, ['https://a.example', 'https://b.example']);
   assert.equal(summary.tradingClose, '2026-12-01 10:30 UTC');
   assert.equal(summary.yesRule, 'YES rule');
+});
+
+test('revision diff reports changed, added, removed and empty values', () => {
+  const changes = diffRevisions(
+    {question: 'Old question', category: '', yesRule: 'Old rule', noRule: 'Keep', sourcesJson: '[]', metadataJson: '{}', feeBps: 0},
+    {question: 'New question', category: 'Crypto', yesRule: '', noRule: 'Keep', sourcesJson: '["https://example.test/a"]', metadataJson: '{"note":"<script>alert(1)</script>"}', feeBps: 0},
+  );
+  assert.deepEqual(changes.map(change => [change.field, change.kind]), [
+    ['question', 'changed'],
+    ['category', 'added'],
+    ['yesRule', 'removed'],
+    ['sourcesJson', 'added'],
+    ['metadataJson', 'changed'],
+  ]);
+  assert.equal(changes.find(change => change.field === 'yesRule').before, 'Old rule');
+  assert.match(changes.find(change => change.field === 'metadataJson').after, /<script>/);
+  assert.deepEqual(diffRevisions({question: 'Same'}, {question: 'Same'}), []);
+  assert.deepEqual(diffRevisions({metadataJson: '{}'}, {metadataJson: '[]'}), []);
+  assert.deepEqual(diffRevisions(null, {question: 'First'}), []);
 });
