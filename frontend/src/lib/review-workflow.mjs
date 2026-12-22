@@ -2,6 +2,22 @@
 // The backend remains authoritative for role and state checks; these helpers
 // keep the UI honest about what can be submitted and turn failures into guidance.
 
+import {
+  CHANGE_REQUEST_REASON_CATEGORIES,
+  CHANGE_REQUEST_REASON_MAX_LENGTH,
+  CHANGE_REQUEST_REASON_MIN_LENGTH,
+  getReasonCategoryLabel,
+  validateChangeRequestReason,
+} from '../../../shared/review-reasons.mjs';
+
+export {
+  CHANGE_REQUEST_REASON_CATEGORIES,
+  CHANGE_REQUEST_REASON_MAX_LENGTH,
+  CHANGE_REQUEST_REASON_MIN_LENGTH,
+  getReasonCategoryLabel,
+  validateChangeRequestReason,
+};
+
 export function parseUtcSeconds(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return null;
   const normalized = `${value}:00Z`;
@@ -74,13 +90,16 @@ export function decisionErrorFeedback(error) {
     }
     return 'The draft changed before your decision. Reload the queue and try again.';
   }
-  if (status === 400 && /expiry/i.test(message)) {
-    return 'Approval expiry must be a future UTC time.';
+  if (status === 400 && (/expiry/i.test(message) || /reason/i.test(message) || /category/i.test(message))) {
+    return error?.body?.error || (/expiry/i.test(message) ? 'Approval expiry must be a future UTC time.' : message);
   }
   return error?.body?.error || message || 'The decision could not be submitted.';
 }
 
-export function buildReviewPayload({decision, reason = '', expiryInput = '', expectedRevisionId} = {}, nowSeconds = Math.floor(Date.now() / 1000)) {
+export function buildReviewPayload(
+  {decision, reason = '', reasonCategory = '', expiryInput = '', expectedRevisionId, requireReasonCategory = false} = {},
+  nowSeconds = Math.floor(Date.now() / 1000),
+) {
   if (!Number.isSafeInteger(expectedRevisionId) || expectedRevisionId <= 0) {
     throw new Error('Open the saved revision before submitting a decision.');
   }
@@ -88,6 +107,22 @@ export function buildReviewPayload({decision, reason = '', expiryInput = '', exp
     throw new Error('Choose request changes, reject, or approve.');
   }
   const payload = {decision, reason: String(reason).trim(), expectedRevisionId};
+  if (decision === 'changes_requested') {
+    const validated = validateChangeRequestReason({
+      reason,
+      reasonCategory,
+      requireCategory: requireReasonCategory,
+    });
+    if (!validated.valid) {
+      throw new Error(validated.error);
+    }
+    payload.reason = validated.reason;
+    if (validated.reasonCategory !== null) {
+      payload.reasonCategory = validated.reasonCategory;
+    }
+  } else if (reasonCategory !== undefined && reasonCategory !== null && reasonCategory !== '') {
+    throw new Error('Reason category is only used when requesting changes.');
+  }
   if (decision === 'approved') {
     const expiry = parseUtcSeconds(expiryInput);
     if (expiry === null || expiry <= nowSeconds) {
@@ -98,18 +133,40 @@ export function buildReviewPayload({decision, reason = '', expiryInput = '', exp
   return payload;
 }
 
-export function latestDecision(reviews = []) {
-  const review = Array.isArray(reviews) ? reviews[0] : null;
+export function formatReviewDecision(review) {
   if (!review) return null;
+  const reasonCategory = review.reasonCategory ?? null;
   return {
+    id: review.id ?? null,
     decision: review.decision || '',
     reason: review.reason || '',
+    reasonCategory,
+    reasonCategoryLabel: getReasonCategoryLabel(reasonCategory),
     revisionId: review.revisionId ?? null,
     reviewerWallet: review.reviewerWallet || '',
     expiry: review.expiry ?? null,
     expiryLabel: formatUtcSeconds(review.expiry),
     createdAt: review.createdAt ?? null,
   };
+}
+
+export function latestDecision(reviews = []) {
+  const review = Array.isArray(reviews) ? reviews[0] : null;
+  return formatReviewDecision(review);
+}
+
+export function revisionsWithDecisions(revisions = [], reviews = []) {
+  const reviewList = Array.isArray(reviews) ? reviews : [];
+  return (Array.isArray(revisions) ? revisions : []).map(revision => {
+    const matching = reviewList
+      .filter(review => review && review.revisionId === revision.id)
+      .map(formatReviewDecision);
+    return {
+      ...revision,
+      reviews: matching,
+      latestDecision: matching[0] ?? null,
+    };
+  });
 }
 
 export function sourcesFromRevision(revision = {}) {

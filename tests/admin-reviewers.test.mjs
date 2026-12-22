@@ -195,6 +195,11 @@ test('W28 AC1: allowlisted signed wallet can list, add, revoke and re-add review
       noRule: 'Average close time is 6 seconds or higher.',
       sources: ['https://horizon-testnet.stellar.org'],
       unavailableDataRule: 'Refund if Horizon data is unavailable for 24 hours.',
+      collateral: 'native',
+      feeBps: 30,
+      policyVersion: 'v1',
+      implementationVersion: '1',
+      resolver: reviewer.publicKey(),
     },
   });
   assert.equal(draftRes.status, 201);

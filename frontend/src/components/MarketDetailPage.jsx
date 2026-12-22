@@ -32,6 +32,9 @@ export default function MarketDetailPage({
   busy,
   now,
   previewMode,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   onPredict,
   onClaim,
   onRequest,
@@ -238,6 +241,8 @@ export default function MarketDetailPage({
   const canPlaceOrder = isUserConnected || isUserSignedIn;
   const activeModeration = moderation || getListingModerationFromMap(market.id, moderations);
   const isModeratedHidden = activeModeration?.status === 'hidden';
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : isUserConnected;
+  const writesBlocked = isUserConnected && !walletWritable;
 
   return (
     <div className="market-detail-page">
@@ -341,6 +346,14 @@ export default function MarketDetailPage({
           <section className="trade-panel" aria-label="Trade this market">
             <p className="eyebrow">LEGACY ON-CHAIN MARKET</p>
             <h2>{position && BigInt(position.amount) > 0n ? 'Your position' : 'Take a position'}</h2>
+            {writesBlocked && (
+              <NetworkGuidanceBanner
+                guidance={networkGuidance}
+                checkingNetwork={checkingNetwork}
+                onCheckNetwork={onCheckNetwork}
+                variant="compact"
+              />
+            )}
             {position && BigInt(position.amount) > 0n ? (
               <div className="position-note" role="status">
                 You hold <strong>{position.side === 0 ? 'YES' : 'NO'}</strong> with {formatAmount(position.amount)} XLM staked.
@@ -363,15 +376,15 @@ export default function MarketDetailPage({
                   <span>XLM</span>
                 </label>
                 <p className="position-note">Estimated payout (legacy settlement): <strong>{estimatedPayout === null ? '—' : `${formatAmount(estimatedPayout)} XLM`}</strong></p>
-                <button type="submit" className="button button-primary market-submit" disabled={busy || numericAmount <= 0}>Confirm position</button>
+                <button type="submit" className="button button-primary market-submit" disabled={busy || writesBlocked || numericAmount <= 0}>Confirm position</button>
               </form>
             ) : canPredict && !isUserConnected && isUserSignedIn ? (
               <div className="detail-trade-form">
-                <p className="position-note">Connect Freighter to approve a Stellar Testnet transaction.</p>
+                <p className="position-note">Connect Freighter on Stellar Testnet (Test Net) to approve a transaction. Browsing remains read-only.</p>
                 <button type="button" className="button button-primary market-submit" disabled={busy} onClick={onConnect}>Connect Freighter</button>
               </div>
             ) : !canPlaceOrder ? (
-              <p className="preview-note">Sign in and connect a Testnet wallet to trade this market.</p>
+              <p className="preview-note">Read-only mode: sign in and connect Freighter on Stellar Testnet (Test Net) to trade this market.</p>
             ) : timedOut || market.status === 3 ? (
               <p className="position-note">This market is refundable. Any unclaimed position can be claimed below.</p>
             ) : closed && market.status === 0 ? (

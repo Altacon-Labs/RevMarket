@@ -8,6 +8,7 @@ import {
   isDraftWithdrawable,
   validateModerationPayload,
 } from '../shared/lifecycle-moderation.mjs';
+import {validateChangeRequestReason} from '../shared/review-reasons.mjs';
 import {File} from 'node:buffer';
 import {Keypair,Networks,StrKey} from '@stellar/stellar-sdk';
 import {DEFAULT_STALE_AFTER_SECONDS,queryVerifiedWalletActivity,validateVerifiedActivityConfig} from './verified-activity.mjs';
@@ -622,9 +623,10 @@ export function createApi(options={}){
             createdAt:r.created_at,
             ...inspectRevisionCanonicalRules(r),
           }));
-          const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
+          const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,reason_category AS reasonCategory,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
           return send(200,{draft,revisions,reviews});
         }
+
         // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
         if(req.method==='GET'&&subPath==='rules-digest'){
             const wallet=session(req);
@@ -719,9 +721,29 @@ export function createApi(options={}){
           const wallet=session(req);
           const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
           if(!reviewer)throw new ApiError(403,'Active reviewer role required');
-          const body=await bodyOf(req);object(body,['decision','reason','expiry','expectedRevisionId']);
+          const body=await bodyOf(req);object(body,['decision','reason','reasonCategory','expiry','expectedRevisionId']);
           if(!['changes_requested','rejected','approved'].includes(body.decision))throw new ApiError(400,'Decision must be changes_requested, rejected, or approved');
           if(!Number.isSafeInteger(body.expectedRevisionId)||body.expectedRevisionId<=0)throw new ApiError(400,'expectedRevisionId is required');
+          let storedReason='';
+          let storedReasonCategory=null;
+          if(body.decision==='changes_requested'){
+            const validated=validateChangeRequestReason({
+              reason:body.reason,
+              reasonCategory:body.reasonCategory,
+              requireCategory:false,
+            });
+            if(!validated.valid)throw new ApiError(400,validated.error);
+            storedReason=validated.reason;
+            storedReasonCategory=validated.reasonCategory;
+          }else{
+            if(body.reasonCategory!==undefined&&body.reasonCategory!==null&&body.reasonCategory!==''){
+              throw new ApiError(400,'reasonCategory is only supported for changes_requested decisions');
+            }
+            if(body.reason!==undefined&&typeof body.reason!=='string'){
+              throw new ApiError(400,'reason must be a string');
+            }
+            storedReason=typeof body.reason==='string'?body.reason.trim():'';
+          }
           db.exec('BEGIN IMMEDIATE');
           try{
             // Read state inside the write lock so the checks and the decision are atomic
@@ -737,12 +759,12 @@ export function createApi(options={}){
               expiry=body.expiry||(time+86400); // Default 24h expiry
               if(expiry<=time)throw new ApiError(400,'Expiry must be in the future');
             }
-            db.prepare('INSERT INTO review_decisions(draft_id,revision_id,reviewer_wallet,decision,reason,approved_params_hash,expiry,created_at) VALUES(?,?,?,?,?,?,?,?)').run(draftId,draft.current_revision_id,wallet,body.decision,body.reason||'',approvedHash,expiry,time);
+            db.prepare('INSERT INTO review_decisions(draft_id,revision_id,reviewer_wallet,decision,reason,reason_category,approved_params_hash,expiry,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(draftId,draft.current_revision_id,wallet,body.decision,storedReason,storedReasonCategory,approvedHash,expiry,time);
             const statusMap={changes_requested:'changes_requested',rejected:'rejected',approved:'approved'};
             db.prepare('UPDATE drafts SET status=?,updated_at=? WHERE id=?').run(statusMap[body.decision],time,draftId);
-            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(?,?,?,?,?)').run(draftId,wallet,'reviewed',JSON.stringify({decision:body.decision,revisionId:draft.current_revision_id,approvedHash,expiry}),time);
+            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(?,?,?,?,?)').run(draftId,wallet,'reviewed',JSON.stringify({decision:body.decision,revisionId:draft.current_revision_id,approvedHash,expiry,reason:storedReason,reasonCategory:storedReasonCategory}),time);
             db.exec('COMMIT');
-            return send(200,{status:statusMap[body.decision],approvedParamsHash:approvedHash,expiry});
+            return send(200,{status:statusMap[body.decision],approvedParamsHash:approvedHash,expiry,revisionId:draft.current_revision_id,reason:storedReason,reasonCategory:storedReasonCategory});
           }catch(e){db.exec('ROLLBACK');throw e;}
         }
         // POST /api/drafts/:id/ai-assist — AI drafting suggestions

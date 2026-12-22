@@ -12,8 +12,9 @@ test('legacy payout includes the proposed stake and floors integer division', ()
   // Existing YES/NO pools are 90/10 XLM; a 10 XLM YES stake produces
   // 10 * (100 + 10) / (90 + 10) = 11 XLM, not 10 / 90%.
   assert.equal(estimateLegacyPayout({yesPool: 900_000_000n, noPool: 100_000_000n, side: 0, stake: 100_000_000n}), 110_000_000n);
-  assert.equal(estimateLegacyPayout({yesPool: 900_000_000n, noPool: 100_000_000n, side: 1, stake: 100_000_000n}), 200_000_000n);
-  assert.equal(estimateLegacyPayout({yesPool: 1n, noPool: 0n, side: 0, stake: 1n}), 2n);
+  assert.equal(estimateLegacyPayout({yesPool: 900_000_000n, noPool: 100_000_000n, side: 1, stake: 100_000_000n}), 550_000_000n);
+  assert.equal(estimateLegacyPayout({yesPool: 1n, noPool: 0n, side: 0, stake: 1n}), 1n);
+  assert.equal(estimateLegacyPayout({yesPool: 1n, noPool: 1n, side: 0, stake: 1n}), 1n);
 });
 
 test('empty and one-sided pools have mathematically honest payout estimates', () => {

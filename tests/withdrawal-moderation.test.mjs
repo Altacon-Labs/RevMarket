@@ -271,6 +271,7 @@ test('schema migration v5 to v7 creates scoped listing_moderations cleanly', () 
       BEGIN;
       DROP TABLE listing_moderations;
       DROP TABLE listing_moderations_legacy;
+      ALTER TABLE review_decisions DROP COLUMN reason_category;
       PRAGMA user_version=5;
       COMMIT;
     `);
