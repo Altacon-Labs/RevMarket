@@ -65,6 +65,9 @@ test('HTTP errors and network errors are outages', async () => {
   const network = await checkProviderHealth({ assets: ['BTC'], fetcher: fakeFetcher({ 'api.coinbase.com': new TypeError('fetch failed', { cause: Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' }) }) }).fetcher, clock: fakeClock() });
   assert.equal(network[0].status, 'outage');
   assert.equal('httpStatus' in network[0], false);
+  const bodyFails = await checkProviderHealth({ assets: ['BTC'], fetcher: fakeFetcher({ 'api.coinbase.com': () => ({ ok: true, status: 200, text: async () => { throw new TypeError('terminated'); } }) }).fetcher, clock: fakeClock() });
+  assert.equal(bodyFails[0].status, 'outage');
+  assert.equal('httpStatus' in bodyFails[0], false);
   assert.equal(network[1].status, 'ok');
 });
 
@@ -79,6 +82,7 @@ test('broken JSON, oversized bodies and missing or invalid prices are malformed'
   for (const response of [() => json('{broken'), () => json(' '.repeat(100_001)), () => json({ data: {} }), () => json({ data: { amount: '-1' } }), () => json({ data: { amount: '1.123456789' } }), () => json(null)]) {
     const rows = await checkProviderHealth({ assets: ['BTC'], fetcher: fakeFetcher({ 'api.coinbase.com': response }).fetcher, clock: fakeClock() });
     assert.deepEqual(rows.map(r => r.status), ['malformed_response', 'ok', 'ok']);
+    assert.equal(rows[0].httpStatus, 200);
   }
 });
 
@@ -247,6 +251,15 @@ test('exit codes: 0 healthy, 1 failing provider, 2 invalid arguments or configur
       assert.match(bad.out[0][1], /^providers:health failed \[USAGE\]/);
     }
     assert.equal((await run(['--market', '4294967295'])).code, 0);
+    const noDb = [];
+    const { fetcher: noDbFetcher, calls: noDbCalls } = fakeFetcher();
+    assert.equal(await runProviderHealth({ argv: [], env: { PROVIDER_HEALTH_DB_PATH: join(dir, 'missing', 'health.sqlite') }, fetcher: noDbFetcher, clock: fakeClock(), write: (text, stream = 'stdout') => noDb.push([stream, text]) }), 2);
+    assert.equal(noDbCalls.length, 0);
+    assert.deepEqual(noDb, [['stderr', 'providers:health failed [STORE]: cannot open or lock the health database (PROVIDER_HEALTH_DB_PATH)\n']]);
+    const garbage = join(dir, 'garbage.sqlite');
+    writeFileSync(garbage, 'not a database '.repeat(100));
+    assert.throws(() => createHealthStore(garbage));
+    rmSync(garbage);
     const secret = 'https://a.example/x?token=leak-me-123';
     for (const value of ['not json', '{"a":1}', JSON.stringify([secret]), JSON.stringify([secret, 'http://b.example']), JSON.stringify([secret, 'https://a.example/y']), JSON.stringify(['https://user:pw@a.example', 'https://b.example']), JSON.stringify([secret, 'not a url'])]) {
       const bad = await run(['--market', '1'], { EVENT_SOURCE_URLS: value });

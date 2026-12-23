@@ -30,7 +30,7 @@ The command prints one JSON object: `{checkedAt, notEvidence: true, results}`. E
 |---|---|
 | 0 | Every provider is `ok` or `skipped` |
 | 1 | At least one provider failed |
-| 2 | Invalid argument or configuration, or rate limited |
+| 2 | Invalid argument or configuration, rate limited, or the health database cannot be opened or locked |
 
 ## Rate limit
 

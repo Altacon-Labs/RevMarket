@@ -56,7 +56,10 @@ async function probe({ adapter, kind, url, validate, fetcher, clock }) {
     try { validate(body); } catch { status = 'malformed_response'; }
   } catch (error) {
     status = fetchStatus(error);
+    // Keep the status when a full response arrived (HTTP error or unusable body); drop it when
+    // the transfer itself failed, where a 200 seen before the failure would mislead.
     if (error?.code === 'HTTP_ERROR' && Number.isInteger(error.status)) httpStatus = error.status;
+    else if (status !== 'malformed_response') httpStatus = undefined;
   }
   const finished = clock();
   const row = { adapter, kind, host: new URL(url).hostname, status, checkedAt: Math.floor(finished / 1000), latencyMs: Math.max(0, Math.round(finished - started)) };
@@ -98,10 +101,15 @@ export async function checkProviderHealth({ assets = ASSETS, eventEndpoints = []
 // Rate limit and last known state per adapter, shared by every process that opens the same file.
 export function createHealthStore(path) {
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA busy_timeout=3000;');
-  if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL;');
-  db.exec(`CREATE TABLE IF NOT EXISTS health_runs (id INTEGER PRIMARY KEY CHECK (id = 1), last_run INTEGER NOT NULL)`);
-  db.exec(`CREATE TABLE IF NOT EXISTS adapter_status (adapter TEXT PRIMARY KEY, status TEXT NOT NULL, checked_at INTEGER NOT NULL)`);
+  try {
+    db.exec('PRAGMA busy_timeout=3000;');
+    if (path !== ':memory:') db.exec('PRAGMA journal_mode=WAL;');
+    db.exec(`CREATE TABLE IF NOT EXISTS health_runs (id INTEGER PRIMARY KEY CHECK (id = 1), last_run INTEGER NOT NULL)`);
+    db.exec(`CREATE TABLE IF NOT EXISTS adapter_status (adapter TEXT PRIMARY KEY, status TEXT NOT NULL, checked_at INTEGER NOT NULL)`);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
   const transaction = fn => {
     db.exec('BEGIN IMMEDIATE');
     try {

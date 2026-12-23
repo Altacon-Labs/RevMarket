@@ -59,9 +59,17 @@ export async function runProviderHealth({ argv = [], env = {}, fetcher = fetch, 
     write(`providers:health failed [USAGE]: ${error.message}\n${usage}\n`, 'stderr');
     return 2;
   }
-  const store = createHealthStore(env.PROVIDER_HEALTH_DB_PATH || defaultDb);
+  let store;
+  let turn;
   try {
-    const turn = store.reserve(Math.floor(clock() / 1000));
+    store = createHealthStore(env.PROVIDER_HEALTH_DB_PATH || defaultDb);
+    turn = store.reserve(Math.floor(clock() / 1000));
+  } catch {
+    store?.close();
+    write('providers:health failed [STORE]: cannot open or lock the health database (PROVIDER_HEALTH_DB_PATH)\n', 'stderr');
+    return 2;
+  }
+  try {
     if (!turn.allowed) {
       write(`providers:health failed [RATE_LIMITED]: retry after ${turn.retryAfterSeconds} seconds\n`, 'stderr');
       return 2;
