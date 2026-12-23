@@ -426,7 +426,8 @@ export default function CreateMarketModal({
 
   // ---- Manual save (no AI) ----
   async function handleSaveOverConflict() {
-    if (revisionConflict) await persistDraft(revisionConflict.currentRevisionId);
+    if (!revisionConflict || !savedDraft) return;
+    await saveDraftRevision({expectedRevisionId: revisionConflict.currentRevisionId});
   }
 
   async function handleReloadFromServer() {
@@ -700,7 +701,11 @@ export default function CreateMarketModal({
     }
   }
 
-  async function persistDraft(expectedRevisionOverride) {
+  async function persistDraft() {
+    return saveDraftRevision(savedDraft ? {expectedRevisionId: savedDraft.revisionId} : {});
+  }
+
+  async function saveDraftRevision({expectedRevisionId} = {}) {
     const localErrors = validateDraftSave(draftValues);
     if (!question.trim()) localErrors.question = 'Question is required before saving.';
     if (Object.keys(localErrors).some(key => localErrors[key])) {
@@ -730,7 +735,7 @@ export default function CreateMarketModal({
       } else {
         const updated = await updateDraft(savedDraft.draftId, payload, {
           ...collateralOptions,
-          expectedRevisionId: Number.isSafeInteger(expectedRevisionOverride) ? expectedRevisionOverride : savedDraft.revisionId,
+          expectedRevisionId,
         });
         next = {
           ...savedDraft,
@@ -819,11 +824,13 @@ export default function CreateMarketModal({
     if (!savedDraft) return;
     setDraftBusy(true);
     setError('');
+    setDraftsNotice('');
     try {
       await withdrawDraft(savedDraft.draftId);
       const fresh = await getDraft(savedDraft.draftId);
       setSavedDraft(previous => ({...previous, status: fresh.draft.status}));
       setSavedRevision(fresh.revisions?.[0] || savedRevision);
+      setDraftsNotice(`Proposal #${savedDraft.draftId} withdrawn to editable draft. Any pending publication intent was invalidated.`);
       await loadDrafts();
     } catch (err) {
       setError(err.message || 'The proposal could not be withdrawn.');
@@ -836,7 +843,6 @@ export default function CreateMarketModal({
     event.preventDefault();
     setError('');
     setUploadFailed(false);
-    if (writesBlocked) {setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet.'); return;}
     if (writesBlocked) {
       setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet before creating a market.');
       return;
@@ -971,7 +977,8 @@ export default function CreateMarketModal({
                 <button
                   type="button"
                   className="button button-secondary"
-                  disabled={aiLoading || busy || !resolvedCollateral.available || !draftIsEditable}
+                  aria-busy={aiLoading}
+                  disabled={aiLoading || busy || writesBlocked || !address || !resolvedCollateral.available || !draftIsEditable}
                   onClick={() => handleAiAssist()}
                   style={{whiteSpace: 'nowrap'}}
                 >
@@ -1004,6 +1011,12 @@ export default function CreateMarketModal({
                 </div>
               </div>
             )}
+            <AiAssistStatus
+              state={aiError?.code || (aiLoading ? 'busy' : null)}
+              message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
+              onRetry={() => handleAiAssist()}
+              retryDisabled={aiLoading || busy}
+            />
             <AiSuggestionDiff
               aiResult={aiSuggestions}
               savedRevision={savedRevision}
@@ -1142,7 +1155,7 @@ export default function CreateMarketModal({
         {uploadFailed && <button type="button" className="button button-secondary" disabled={busy || writesBlocked} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
         <div className="dialog-actions" style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
           <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSave} onClick={persistDraft}>
+          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSave} onClick={() => persistDraft()}>
             {draftBusy ? 'Saving…' : savedDraft ? 'Save revision' : 'Save draft'}
           </button>
           <button type="button" className="button button-primary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSubmit} onClick={submitForReview}>

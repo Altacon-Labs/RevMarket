@@ -255,7 +255,15 @@ export default function MarketDetailPage({
           aria-labelledby="moderation-notice-title"
           data-testid="listing-moderation-notice"
           className="form-note"
-          style={{display: 'grid', gap: '6px', padding: '12px 14px', marginBottom: '16px', borderColor: '#f5a623'}}
+          style={{
+            display: 'grid',
+            gap: '6px',
+            padding: '12px 14px',
+            marginBottom: '16px',
+            border: '1px solid #f5a623',
+            borderRadius: '10px',
+            background: 'rgba(245, 166, 35, 0.08)',
+          }}
         >
           <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap'}}>
             <strong id="moderation-notice-title" style={{color: '#ffd180'}}>

@@ -169,6 +169,40 @@ test('POST /drafts/:id/withdraw allows unpublished submitted/approved drafts and
   assert.equal(notWithdrawable.status, 409);
   assert.equal(notWithdrawable.body.code, 'draft_not_withdrawable');
 
+  // Approved unpublished draft with a pending publication intent can also withdraw,
+  // returning the draft to editable status and invalidating the pending intent.
+  const revUpdate = await f.call(`/drafts/${draftId}`, {
+    method: 'PUT',
+    cookie: cc,
+    body: draftBody({
+      expectedRevisionId: created.body.revisionId,
+      category: 'crypto',
+      equalityRule: 'Resolves NO if ETH/USD is exactly $3,000.',
+      resolver: admin.publicKey(),
+      policyVersion: 'v1',
+      implementationVersion: 'legacy',
+    }),
+  });
+  assert.equal(revUpdate.status, 200);
+  assert.equal((await f.call(`/drafts/${draftId}/submit`, {method: 'POST', cookie: cc, body: {}})).status, 200);
+  assert.equal((await f.call(`/drafts/${draftId}/review`, {
+    method: 'POST',
+    cookie: cr,
+    body: {decision: 'approved', reason: 'Complete rules verified.', expectedRevisionId: revUpdate.body.revisionId},
+  })).status, 200);
+  const intentRes = await f.call(`/drafts/${draftId}/publication-intents`, {method: 'POST', cookie: cc, body: {}});
+  assert.equal(intentRes.status, 201);
+  assert.equal(intentRes.body.intent.status, 'pending');
+
+  const withdrawnApproved = await f.call(`/drafts/${draftId}/withdraw`, {method: 'POST', cookie: cc, body: {}});
+  assert.equal(withdrawnApproved.status, 200);
+  assert.equal(withdrawnApproved.body.status, 'draft');
+  assert.equal(withdrawnApproved.body.previousStatus, 'approved');
+  const intentAfterWithdraw = await f.call(`/publication-intents/${intentRes.body.intent.id}`, {cookie: cc});
+  assert.equal(intentAfterWithdraw.status, 200);
+  assert.equal(intentAfterWithdraw.body.intent.status, 'invalidated');
+  assert.equal(intentAfterWithdraw.body.intent.invalidatedReason, 'draft_withdrawn');
+
   // Confirmed and deployed drafts cannot be withdrawn; error explains moderation boundary.
   for (const terminalStatus of ['confirmed', 'deployed']) {
     f.db.prepare('UPDATE drafts SET status=? WHERE id=?').run(terminalStatus, draftId);
@@ -344,6 +378,55 @@ test('moderated market detail stays directly viewable for evidence and claims wi
   assert.match(html, /SETTLEMENT EVIDENCE/);
   assert.match(html, new RegExp(FIXTURE_DIGEST));
   assert.match(html, /Claim payout/);
+
+  // Restored listings do not display the hidden-from-discovery banner, and admin controls render explicitly.
+  const {default: ListingModerationControls} = await server.ssrLoadModule('/src/components/ListingModerationControls.jsx');
+  const hideFormHtml = renderToStaticMarkup(React.createElement(ListingModerationControls, {
+    marketId: 996,
+    contractId: FIXTURE_CONTRACT,
+    hidden: false,
+    onChanged: () => {},
+  }));
+  assert.match(hideFormHtml, /Discovery moderation/);
+  assert.match(hideFormHtml, /Hide from discovery/);
+  assert.match(hideFormHtml, /disabled=""/);
+
+  const restoreFormHtml = renderToStaticMarkup(React.createElement(ListingModerationControls, {
+    marketId: 996,
+    contractId: FIXTURE_CONTRACT,
+    hidden: true,
+    onChanged: () => {},
+  }));
+  assert.match(restoreFormHtml, /Restore to discovery/);
+
+  const unavailableHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      {initialEntries: [{pathname: '/event/moderated-fixture', hash: '#996', search: ''}]},
+      React.createElement(MarketDetailPage, {
+        markets: [settledMarket],
+        positions: {996: {side: 1, amount: 10_000_000n, claimed: false}},
+        address: 'GCLAIMANT',
+        authenticated: true,
+        now: 1793204800,
+        contractId: FIXTURE_CONTRACT,
+        moderationEnabled: true,
+        moderationReady: false,
+        moderations: [{marketId: 996, status: 'restored', reason: 'Restored after fix.'}],
+      }),
+    ),
+  );
+  assert.doesNotMatch(unavailableHtml, /data-testid="listing-moderation-notice"/);
+  assert.match(unavailableHtml, /Listing moderation status is unavailable\. Direct market access remains available\./);
+  assert.match(unavailableHtml, /SETTLEMENT EVIDENCE/);
+  assert.match(unavailableHtml, /Claim payout/);
+
+  const {default: MyDraftsPanel} = await server.ssrLoadModule('/src/components/MyDraftsPanel.jsx');
+  const draftsPanelHtml = renderToStaticMarkup(React.createElement(MyDraftsPanel, {
+    onSelectDraft: () => {},
+    onClose: () => {},
+  }));
+  assert.match(draftsPanelHtml, /Draft withdrawal vs\. discovery moderation/);
 });
 
 test('App and MyDraftsPanel separate discovery filtering, direct evidence access, and draft withdrawal', () => {
