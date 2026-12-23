@@ -1,5 +1,10 @@
 import {Link} from 'react-router-dom';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import {
+  EVIDENCE_VERIFICATION_ACCESS_NOTE,
+  EVIDENCE_VERIFICATION_CONCEPTS,
+  EVIDENCE_VERIFICATION_SUMMARY,
+} from '../lib/evidence-help.mjs';
 
 const pages = {
   'how-to-use': {
@@ -14,7 +19,7 @@ const pages = {
   },
   'how-it-works': {
     eyebrow: 'PROTOCOL', title: 'How RevMarket works', intro: 'RevMarket is a binary prediction-market prototype using a Soroban escrow contract and an operator-run resolution service.',
-    sections: [['Create', 'A market records a yes/no question, type, close time, and resolution deadline on Stellar. Price markets use BTC, ETH, or XLM observations.'], ['Stake', 'Participants select YES or NO and escrow test XLM. One position per wallet is supported for each market.'], ['Resolve', 'After closing, an authorized resolver submits an outcome and evidence digest. The contract checks authorization and timing; price evidence checks run in the off-chain service.'], ['Settle or refund', 'Winners receive a proportional payout. A missed resolution deadline opens the refund path. The operator key remains a centralized trust assumption.']],
+    sections: [['Create', 'A market records a yes/no question, type, close time, and resolution deadline on Stellar. Price markets use BTC, ETH, or XLM observations.'], ['Stake', 'Participants select YES or NO and escrow test XLM. One position per wallet is supported for each market.'], ['Resolve', 'After closing, an authorized resolver submits an outcome and evidence digest. The contract checks authorization and timing; price evidence checks run in the off-chain service.'], ['Settle or refund', 'Winners receive a proportional payout. A missed resolution deadline opens the refund path. The operator key remains a centralized trust assumption.'], ['Evidence verification', `${EVIDENCE_VERIFICATION_SUMMARY} ${EVIDENCE_VERIFICATION_CONCEPTS.map(item => `${item.title}: ${item.body}`).join(' ')} ${EVIDENCE_VERIFICATION_ACCESS_NOTE}`]],
   },
   terms: {
     eyebrow: 'LEGAL', title: 'Terms of use', intro: 'RevMarket is a software prototype for Stellar Testnet. These notices describe the current demo and are not a substitute for jurisdiction-specific legal terms.',
