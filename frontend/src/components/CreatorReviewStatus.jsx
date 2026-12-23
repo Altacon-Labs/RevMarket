@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {getDraft, getOwnedDrafts} from '../lib/backend.mjs';
-import {latestDecision} from '../lib/review-workflow.mjs';
+import {revisionsWithDecisions} from '../lib/review-workflow.mjs';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 
 const DECISION_LABELS = {
   changes_requested: 'Changes requested',
@@ -24,20 +25,18 @@ export default function CreatorReviewStatus() {
       }
       const detailed = await Promise.all(drafts.slice(0, 10).map(async draft => {
         const result = await getDraft(draft.id);
-        const decision = latestDecision(result.reviews);
-        const revision = decision?.revisionId
-          ? result.revisions.find(item => item.id === decision.revisionId)
-          : result.revisions[0];
+        const mappedRevisions = revisionsWithDecisions(result.revisions, result.reviews);
+        const hasAnyDecision = mappedRevisions.some(item => item.latestDecision);
         return {
           id: draft.id,
           status: draft.status,
           question: draft.question || result.revisions[0]?.question || 'Untitled draft',
-          decision,
-          revisionNumber: revision?.revisionNumber ?? null,
+          revisions: mappedRevisions,
+          hasAnyDecision,
         };
       }));
       setRows(detailed);
-      setNotice(detailed.some(row => row.decision) ? '' : 'Saved proposals have no review decisions yet.');
+      setNotice(detailed.some(row => row.hasAnyDecision) ? '' : 'Saved proposals have no review decisions yet.');
     } catch (err) {
       setRows([]);
       setNotice(err.status === 401
@@ -55,23 +54,44 @@ export default function CreatorReviewStatus() {
   return (
     <section className="workspace-panel" aria-label="Saved proposal review decisions">
       <div className="panel-heading">
-        <div><h2>Review decisions</h2><p>Decision, reason, revision and approval expiry from the server.</p></div>
+        <div><h2>Review decisions</h2><p>Decision, category, exact reason, matching revision and approval expiry from the server.</p></div>
         <button className="button button-quiet" disabled={busy} onClick={load}>Refresh</button>
       </div>
+      <SessionOnboardingHelp feature="drafts" />
       {notice && <p className="form-note" role="status">{notice}</p>}
       <div style={{display: 'grid', gap: '8px'}}>
-        {rows.filter(row => row.decision).map(row => (
-          <article key={row.id} className="form-note" style={{display: 'grid', gap: '4px', padding: '10px 12px'}}>
+        {rows.filter(row => row.hasAnyDecision).map(row => (
+          <article key={row.id} className="form-note" style={{display: 'grid', gap: '6px', padding: '10px 12px'}}>
             <strong style={{color: '#f2f4f6'}}>#{row.id} · {row.question}</strong>
-            <p className="form-note" style={{margin: 0}}>
-              Status <strong>{row.status}</strong> · Decision <strong>{DECISION_LABELS[row.decision.decision] || row.decision.decision}</strong>
-              {' · '}Revision #{row.revisionNumber ?? row.decision.revisionId ?? '?'}
-            </p>
-            <p className="form-note" style={{margin: 0}}>Reason: {row.decision.reason || 'No reason provided.'}</p>
-            {row.decision.decision === 'approved' && (
-              <p className="form-note" style={{margin: 0}}>Approval expiry: {row.decision.expiryLabel}</p>
-            )}
-            <p className="form-note" style={{margin: 0}}>Reviewer: {row.decision.reviewerWallet || 'Unknown'}</p>
+            <p className="form-note" style={{margin: 0}}>Draft status <strong>{row.status}</strong></p>
+            {row.revisions.map(revision => {
+              const decision = revision.latestDecision;
+              return (
+                <div
+                  key={revision.id}
+                  style={{display: 'grid', gap: '2px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.08)'}}
+                >
+                  <p className="form-note" style={{margin: 0}}>
+                    Revision #{revision.revisionNumber ?? revision.id ?? '?'}
+                    {decision
+                      ? <> · Decision <strong>{DECISION_LABELS[decision.decision] || decision.decision}</strong></>
+                      : ' · No review decision recorded'}
+                  </p>
+                  {decision && (
+                    <>
+                      {decision.reasonCategoryLabel && (
+                        <p className="form-note" style={{margin: 0}}>Category: <strong>{decision.reasonCategoryLabel}</strong></p>
+                      )}
+                      <p className="form-note" style={{margin: 0, whiteSpace: 'pre-wrap'}}>Reason: {decision.reason || 'No reason provided.'}</p>
+                      {decision.decision === 'approved' && (
+                        <p className="form-note" style={{margin: 0}}>Approval expiry: {decision.expiryLabel}</p>
+                      )}
+                      <p className="form-note" style={{margin: 0}}>Reviewer: {decision.reviewerWallet || 'Unknown'}</p>
+                    </>
+                  )}
+                </div>
+              );
+            })}
           </article>
         ))}
       </div>

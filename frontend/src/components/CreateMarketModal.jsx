@@ -1,5 +1,11 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
+import TimestampContext from './TimestampContext.jsx';
+import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
+import AiSuggestionDiff from './AiSuggestionDiff.jsx';
+import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
   aiAssistSourceForm,
   buildDraftReviewSummary,
@@ -19,6 +25,8 @@ import {
   updateDraft,
   withdrawDraft,
 } from '../lib/backend.mjs';
+import {fetchRulesDigest} from '../lib/draft-workflow.mjs';
+import {BOUNDARY_EXAMPLES, EQUALITY_EXAMPLES, validateEqualityRule} from '../lib/rule-boundaries.mjs';
 import {
   buildDraftPayload,
   defaultCloseInput,
@@ -153,10 +161,21 @@ function FieldError({name, errors}) {
     : null;
 }
 
-function formatUnix(seconds) {
-  const parsed = parseUtcInput(toUtcInput(seconds));
-  if (parsed === null) return 'Not set';
-  return `${toUtcInput(seconds).replace('T', ' ')} UTC`;
+function UtcInputContext({value}) {
+  if (!value) return null;
+  const parsed = parseUtcInput(value);
+  if (parsed === null) {
+    return (
+      <span className="form-error" role="status" style={{display: 'block', marginTop: '4px', fontSize: '12px'}}>
+        Invalid UTC date/time ({value}).
+      </span>
+    );
+  }
+  return (
+    <span className="form-note" style={{display: 'block', marginTop: '4px'}}>
+      <TimestampContext value={parsed} />
+    </span>
+  );
 }
 
 export function DraftReviewSummary({status, revisionNumber, form, availability}) {
@@ -174,9 +193,9 @@ export function DraftReviewSummary({status, revisionNumber, form, availability})
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>YES rule: </dt><dd style={{display: 'inline', margin: 0}}>{form.yesRule || 'Not set'}</dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>NO rule: </dt><dd style={{display: 'inline', margin: 0}}>{form.noRule || 'Not set'}</dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Sources: </dt><dd style={{display: 'inline', margin: 0}}>{sources.length ? sources.join(' · ') : 'Not set'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Trading close: </dt><dd style={{display: 'inline', margin: 0}}>{form.tradingClose ? formatUnix(form.tradingClose) : 'Not set'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Observation: </dt><dd style={{display: 'inline', margin: 0}}>{form.observationTime ? formatUnix(form.observationTime) : 'Not set'}</dd></div>
-        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Resolution deadline: </dt><dd style={{display: 'inline', margin: 0}}>{form.resolutionDeadline ? formatUnix(form.resolutionDeadline) : 'Not set'}</dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Trading close: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={form.tradingClose} /></dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Observation: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={form.observationTime} /></dd></div>
+        <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Resolution deadline: </dt><dd style={{display: 'inline', margin: 0}}><TimestampContext value={form.resolutionDeadline} /></dd></div>
         <div><dt style={{display: 'inline', color: '#9aa7b1'}}>Unavailable data: </dt><dd style={{display: 'inline', margin: 0}}>{form.unavailableDataRule || 'Not set'}</dd></div>
       </dl>
       {availability?.reason && <p className="form-note" role="status" style={{margin: '2px 0 0'}}>{availability.reason}</p>}
@@ -190,12 +209,17 @@ export default function CreateMarketModal({
   address,
   isWalletCurrent = () => true,
   escrow = null,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   onClose,
   onCreate,
   fixtureMode: fixtureModeProp,
   collateralAllowlist,
   initialDraft = null,
 }) {
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const writesBlocked = Boolean(address && !walletWritable);
   const config = resolveModalCollateralConfig({
     fixtureMode: fixtureModeProp,
     collateralAllowlist,
@@ -209,6 +233,8 @@ export default function CreateMarketModal({
   const [category, setCategory] = useState(() => config.initialDraft?.category || 'Crypto');
   const [uploadFailed, setUploadFailed] = useState(false);
   const formRef = useRef(null);
+  const dialogRef = useRef(null);
+  useAccessibleDialog({isOpen: true, busy: Boolean(busy), onClose, containerRef: dialogRef});
   const [question, setQuestion] = useState(() => config.initialDraft?.question || '');
   const [closes, setCloses] = useState(() => initialForm.tradingClose || defaultCloseInput());
   const [draftForm, setDraftForm] = useState(() => ({
@@ -222,9 +248,14 @@ export default function CreateMarketModal({
   const [draftBusy, setDraftBusy] = useState(false);
   const [selectedCollateral, setSelectedCollateral] = useState(() => config.initialCollateral);
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
+  const [rulesDigest, setRulesDigest] = useState(null);
+  const [rulesDigestLoading, setRulesDigestLoading] = useState(false);
+  const [rulesDigestError, setRulesDigestError] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestions, setAiSuggestions] = useState(null);
   const [aiError, setAiError] = useState(null);
+  const [aiApplyBusy, setAiApplyBusy] = useState(false);
+  const [aiApplyError, setAiApplyError] = useState('');
   const [savedDraft, setSavedDraft] = useState(() => config.initialDraft?.id
     ? {
         draftId: config.initialDraft.id,
@@ -334,7 +365,7 @@ export default function CreateMarketModal({
   }, []);
 
   async function recoverSession() {
-    if (recoveryPending.current || draftAction.current || !address) return;
+    if (recoveryPending.current || draftAction.current || !address || writesBlocked) return;
     recoveryPending.current = true;
     setSessionBusy(true);
     const generation = ++operation.current;
@@ -354,7 +385,7 @@ export default function CreateMarketModal({
   }
 
   async function runDraftAction(action) {
-    if (draftAction.current || recoveryPending.current || sessionRequired.current) return null;
+    if (draftAction.current || recoveryPending.current || sessionRequired.current || writesBlocked) return null;
     const token = {};
     draftAction.current = token;
     const generation = ++operation.current;
@@ -391,8 +422,16 @@ export default function CreateMarketModal({
     ...draftForm,
     question,
     category,
+    kind,
     tradingClose: closes,
     collateral: selectedCollateral,
+    metadata: {
+      ...((savedRevision?.metadata && typeof savedRevision.metadata === 'object') ? savedRevision.metadata : {}),
+      ...((draftForm.metadata && typeof draftForm.metadata === 'object') ? draftForm.metadata : {}),
+      kind,
+      description: (draftForm.description || '').trim(),
+    },
+    origin: 'manual',
   };
   const draftAvailability = getDraftActionAvailability(savedDraft?.status);
   const {payload: draftPayload} = buildDraftPayload(draftValues, {
@@ -408,7 +447,7 @@ export default function CreateMarketModal({
   };
 
   async function handleAiAssist(overwriteRevisionId) {
-    if (draftAction.current || recoveryPending.current || sessionRequired.current) return;
+    if (draftAction.current || recoveryPending.current || sessionRequired.current || writesBlocked) return;
     if (!address) {
       setError('Connect a Freighter wallet before using AI assistance.');
       return;
@@ -520,11 +559,92 @@ export default function CreateMarketModal({
     }
   }
 
-  function applySuggestion(suggestedQ) {
-    if (suggestedQ && !aiSuggestionsStale) {
-      setQuestion(suggestedQ);
+  async function handleAcceptAiSuggestions(selectedFields) {
+    if (!aiSuggestions) return;
+    return runDraftAction(async current => {
+      setAiApplyError('');
+      setAiApplyBusy(true);
+      try {
+        const applied = applySelectedAiSuggestions({
+          savedRevision,
+          aiResult: aiSuggestions,
+          selectedFields,
+          savedDraft,
+          currentForm: {
+            question,
+            category: kind,
+            collateral: selectedCollateral,
+            yesRule: draftForm.yesRule,
+            noRule: draftForm.noRule,
+            sources: draftForm.sources,
+          },
+      });
+      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
+      const updated = await updateDraft(applied.draftId, applied.payload, {
+        ...collateralOptions,
+        expectedRevisionId: applied.expectedRevisionId,
+      });
+      if (!current()) return;
+      const nextForm = aiAssistSourceForm({
+        question: applied.payload.question,
+        category: applied.payload.category,
+        collateral: applied.payload.collateral ?? selectedCollateral,
+      });
+      const nextDraft = {
+        ...savedDraft,
+        draftId: applied.draftId,
+        revisionId: updated.revisionId,
+        revisionNumber: updated.revisionNumber,
+        contentHash: updated.contentHash,
+        status: updated.status || savedDraft?.status || 'draft',
+        form: nextForm,
+      };
+      const nextRevision = {
+        ...(savedRevision || {}),
+        ...applied.payload,
+        id: applied.draftId,
+        draftId: applied.draftId,
+        revisionId: updated.revisionId,
+        revisionNumber: updated.revisionNumber,
+        contentHash: updated.contentHash,
+        sourcesJson: JSON.stringify(applied.payload.sources || []),
+      };
+      if (applied.appliedFields.includes('question')) {
+        setQuestion(applied.payload.question);
+      }
+      setDraftForm(previous => ({
+        ...previous,
+        ...(applied.appliedFields.includes('yesRule') ? {yesRule: applied.payload.yesRule} : {}),
+        ...(applied.appliedFields.includes('noRule') ? {noRule: applied.payload.noRule} : {}),
+        ...(applied.appliedFields.includes('sources') ? {sources: (applied.payload.sources || []).join('\n')} : {}),
+      }));
+      setSavedDraft(nextDraft);
+      setSavedRevision(nextRevision);
+      setRevisionConflict(null);
       setAiSuggestions(null);
+      setAiApplyError('');
+    } catch (err) {
+      if (!current()) return;
+      if (err.status === 409 && err.body?.code === 'revision_conflict') {
+        setRevisionConflict({
+          currentRevisionId: err.body.currentRevisionId,
+          currentRevisionNumber: err.body.currentRevisionNumber,
+        });
+        setAiApplyError(
+          `Draft has a newer revision (#${err.body.currentRevisionNumber}). Stale AI suggestions cannot overwrite newer edits.`
+        );
+      } else {
+        setAiApplyError(err.message || 'Could not apply selected AI suggestions.');
+      }
+    } finally {
+      setAiApplyBusy(false);
     }
+    });
+  }
+
+  function handleRejectAiSuggestions() {
+    setAiSuggestions(null);
+    setAiApplyError('');
   }
 
   function updateDraftField(name, value) {
@@ -580,10 +700,11 @@ export default function CreateMarketModal({
         const restored = formFromDraftRevision(revision);
         setQuestion(restored.question);
         setCategory(restored.category || 'Crypto');
+        setKind(restored.kind || restored.metadata?.kind || kind);
         setCloses(restored.tradingClose || defaultCloseInput());
         setDraftForm(restored);
         setSelectedCollateral(revision.collateral || selectedCollateral);
-        setSavedRevision(revision);
+        setSavedRevision({...revision, metadata: restored.metadata || revision.metadata});
         setSavedDraft({
           draftId: result.draft.id,
           revisionId: revision.id,
@@ -671,7 +792,28 @@ export default function CreateMarketModal({
     }
   }
 
+  useEffect(() => {
+    let active = true;
+    const generation = operation.current;
+    setRulesDigest(null);
+    setRulesDigestError('');
+    if (!savedDraft?.draftId || sessionRequired.current) { setRulesDigestLoading(false); return; }
+    setRulesDigestLoading(true);
+    fetchRulesDigest(savedDraft.draftId).then(data => {
+      if (active && generation === operation.current) setRulesDigest(data.rulesDigest);
+    }).catch(err => {
+      if (active && generation === operation.current) setRulesDigestError(err.message || 'Failed to fetch rules digest');
+    }).finally(() => { if (active) setRulesDigestLoading(false); });
+    return () => {active = false;};
+  }, [savedDraft?.draftId, savedDraft?.revisionId, address, sessionNotice]);
+
   async function submitForReview() {
+    const equalityError = validateEqualityRule(draftForm.equalityRule);
+    if (equalityError) {
+      setFieldErrors(previous => ({...previous, equalityRule: equalityError}));
+      setError('Fix the ambiguous equality rule before submitting for review.');
+      return;
+    }
     const timingErrors = validateDraftTiming({
       tradingClose: draftPayload.tradingClose,
       observationTime: draftPayload.observationTime,
@@ -728,6 +870,10 @@ export default function CreateMarketModal({
     event.preventDefault();
     setError('');
     setUploadFailed(false);
+    if (writesBlocked) {
+      setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet before creating a market.');
+      return;
+    }
     const formEl = event.currentTarget;
     const data = new FormData(formEl);
     try {
@@ -736,7 +882,7 @@ export default function CreateMarketModal({
       if (imageFile && imageFile.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
       await onCreate({
         kind,
-        category: category || 'general',
+        category: data.get('category') || 'general',
         question: data.get('question'),
         asset: data.get('asset'),
         target: data.get('target'),
@@ -753,7 +899,7 @@ export default function CreateMarketModal({
   }
 
   return <div className="dialog-backdrop" onMouseDown={event => {if (event.target === event.currentTarget) onClose();}}>
-    <section className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
+    <section ref={dialogRef} tabIndex={-1} className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
       <div className="dialog-heading">
         <div>
           <p className="eyebrow">
@@ -850,7 +996,7 @@ export default function CreateMarketModal({
           <label>Question
             <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
               <input name="question" value={question} onChange={e => {setQuestion(e.target.value); setFieldErrors(previous => ({...previous, question: undefined}));}} required maxLength="512" aria-invalid={Boolean(fieldErrors.question)} aria-describedby={fieldErrors.question ? 'question-error' : undefined} placeholder="Use a precise, verifiable yes/no question" style={{flex: 1}} />
-              <button type="button" className="button button-secondary" aria-busy={aiLoading} disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || busy || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
+              <button type="button" className="button button-secondary" aria-busy={aiLoading} disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
                 {aiLoading ? 'Analyzing…' : 'Improve with AI'}
               </button>
             </div>
@@ -858,7 +1004,7 @@ export default function CreateMarketModal({
           </label>
           {revisionConflict && <div className="form-note" role="alert" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
             <p><PhosphorIcon name="info" size={14} /> This draft was changed in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is still here; nothing was overwritten.</p>
-            <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || busy || sessionBusy || sessionRequired.current || !address} onClick={() => runDraftAction(current => persistDraft(current, revisionConflict.currentRevisionId))}>Save my version as a new revision</button>
+            <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || busy || sessionBusy || sessionRequired.current || writesBlocked || !address} onClick={() => runDraftAction(current => persistDraft(current, revisionConflict.currentRevisionId))}>Save my version as a new revision</button>
             <button type="button" className="button button-quiet" disabled={draftBusy || aiLoading || sessionRequired.current} onClick={() => openSavedDraft(savedDraft.draftId)}>Reload server revision</button>
           </div>}
           <AiAssistStatus
@@ -867,37 +1013,28 @@ export default function CreateMarketModal({
             onRetry={() => handleAiAssist()}
             retryDisabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || busy}
           />
-          {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-            <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
-            {aiSuggestionsStale && <p className="form-error">
-              These suggestions were generated for this revision, but the draft or form has changed since. They cannot be applied to the current values.
-            </p>}
-            {aiSuggestions.suggestions.suggestedQuestion && <div>
-              <p>Suggested: {aiSuggestions.suggestions.suggestedQuestion}</p>
-              <button
-                type="button"
-                className="button button-secondary"
-                disabled={aiSuggestionsStale}
-                onClick={() => applySuggestion(aiSuggestions.suggestions.suggestedQuestion)}
-              >
-                Apply suggestion
-              </button>
-            </div>}
-            {aiSuggestions.suggestions.ambiguityFlags?.length > 0 && <p style={{color: '#ffaa00'}}>
-              Ambiguity note: {aiSuggestions.suggestions.ambiguityFlags.join('; ')}
-            </p>}
-            {aiSuggestions.suggestions.suggestedSources?.length > 0 && <p>
-              Sources: {aiSuggestions.suggestions.suggestedSources.join(', ')}
-            </p>}
-          </div>}
+          <AiSuggestionDiff
+          aiResult={aiSuggestions}
+          savedRevision={savedRevision}
+          savedDraft={savedDraft}
+          currentForm={{question, category: kind, collateral: selectedCollateral,
+            yesRule: draftForm.yesRule, noRule: draftForm.noRule, sources: draftForm.sources}}
+          busy={aiApplyBusy || draftBusy || sessionBusy || sessionRequired.current || writesBlocked || busy}
+          applyError={aiApplyError}
+          onAcceptSelected={handleAcceptAiSuggestions}
+          onRejectAll={handleRejectAiSuggestions}
+        />
+
         </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
         <label>Trading close (UTC)
           <input name="closes" type="datetime-local" required value={closes} onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined}));}} aria-invalid={Boolean(fieldErrors.tradingClose)} aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined} />
+          <UtcInputContext value={closes} />
           <FieldError name="tradingClose" errors={fieldErrors} />
         </label>
         <label>Market artwork <span className="field-optional">{kind === 'event' ? 'Required for event markets' : 'Optional · price markets show the token mark'}</span><input name="imageFile" type="file" accept="image/jpeg,image/png,image/webp" required={kind === 'event'} /></label>
         <p className="form-note">Artwork uploads are pinned by the backend; a signed Freighter session may be requested. Signing in does not submit the form: review it and select Create again to continue. Only the image CID is stored on-chain.</p>
+        <SessionOnboardingHelp feature="drafts" />
         <label>Resolution details / Description <span className="field-optional">Optional</span>
           <textarea name="description" rows="3" value={draftForm.description || ''} onChange={event => updateDraftField('description', event.target.value)} placeholder="Explain the resolution source, criteria, and evidence rules..." style={{width: '100%', resize: 'vertical'}} />
         </label>
@@ -915,10 +1052,12 @@ export default function CreateMarketModal({
           <div className="form-row">
             <label>Observation time (UTC) <span className="field-optional">Optional</span>
               <input name="observationTime" type="datetime-local" value={draftForm.observationTime || ''} onChange={event => updateDraftField('observationTime', event.target.value)} aria-invalid={Boolean(fieldErrors.observationTime)} aria-describedby={fieldErrors.observationTime ? 'observationTime-error' : undefined} />
+              <UtcInputContext value={draftForm.observationTime} />
               <FieldError name="observationTime" errors={fieldErrors} />
             </label>
             <label>Resolution deadline (UTC)
               <input name="resolutionDeadline" type="datetime-local" value={draftForm.resolutionDeadline || ''} onChange={event => updateDraftField('resolutionDeadline', event.target.value)} aria-invalid={Boolean(fieldErrors.resolutionDeadline)} aria-describedby={fieldErrors.resolutionDeadline ? 'resolutionDeadline-error' : undefined} />
+              <UtcInputContext value={draftForm.resolutionDeadline} />
               <FieldError name="resolutionDeadline" errors={fieldErrors} />
             </label>
           </div>
@@ -932,13 +1071,51 @@ export default function CreateMarketModal({
           </label>
           <div className="form-row">
             <label>Equality rule <span className="field-optional">Optional</span>
-              <input name="equalityRule" value={draftForm.equalityRule || ''} onChange={event => updateDraftField('equalityRule', event.target.value)} />
+              <input name="equalityRule" value={draftForm.equalityRule || ''} onChange={event => updateDraftField('equalityRule', event.target.value)} placeholder="If exactly equal to $100, resolve NO." aria-invalid={Boolean(fieldErrors.equalityRule)} aria-describedby={fieldErrors.equalityRule ? 'equalityRule-error' : undefined} />
+              <FieldError name="equalityRule" errors={fieldErrors} />
             </label>
             <label>Fallback rule <span className="field-optional">Optional</span>
               <input name="fallbackRule" value={draftForm.fallbackRule || ''} onChange={event => updateDraftField('fallbackRule', event.target.value)} />
             </label>
           </div>
+          <div className="form-note" aria-label="Equality and boundary examples" style={{fontSize: '12px', lineHeight: '18px', display: 'grid', gap: '6px'}}>
+            <p style={{margin: 0}}>Boundary examples at a $100 threshold. Choose exclusive or inclusive wording explicitly; an ambiguous equality rule blocks submission.</p>
+            <table style={{borderCollapse: 'collapse', textAlign: 'left', width: '100%'}}>
+              <thead>
+                <tr>
+                  <th scope="col" style={{padding: '2px 8px 2px 0'}}>Rule wording</th>
+                  <th scope="col" style={{padding: '2px 8px'}}>Below $100</th>
+                  <th scope="col" style={{padding: '2px 8px'}}>Exactly $100</th>
+                  <th scope="col" style={{padding: '2px 0 2px 8px'}}>Above $100</th>
+                </tr>
+              </thead>
+              <tbody>
+                {BOUNDARY_EXAMPLES.map(example => (
+                  <tr key={example.id}>
+                    <th scope="row" style={{fontWeight: 500, padding: '2px 8px 2px 0'}}>{example.wording}</th>
+                    <td style={{padding: '2px 8px'}}>{example.truthTable.below}</td>
+                    <td style={{padding: '2px 8px'}}>{example.truthTable.equal}</td>
+                    <td style={{padding: '2px 0 2px 8px'}}>{example.truthTable.above}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p style={{margin: 0}}>
+              Equality rule examples: {EQUALITY_EXAMPLES.map(example => `“${example.wording}”`).join(' · ')}.
+            </p>
+            <p style={{margin: 0}}>These examples are wording guidance only and do not change contract resolution semantics.</p>
+          </div>
         </fieldset>
+
+        {rulesDigestLoading && <p className="form-note" role="status">Loading rules digest…</p>}
+        {rulesDigestError && <p className="form-error" role="alert">{rulesDigestError}</p>}
+        {rulesDigest && (
+          <div className="form-note" aria-label="Canonical rules preview" style={{padding: '12px 14px', border: '1px solid rgba(54, 152, 244, 0.24)', borderRadius: '10px', margin: '12px 0', background: 'rgba(54, 152, 244, 0.03)'}}>
+            <p className="form-note" style={{margin: '0 0 8px', fontSize: '12px', color: '#83c8ff'}}>Canonical Rules Digest (SHA-256)</p>
+            <code style={{wordBreak: 'break-all', fontSize: '11px', color: '#d7dce0'}}>{rulesDigest}</code>
+            <p className="form-note" style={{margin: '4px 0 0', fontSize: '11px', color: '#9aa7b1'}}>This digest is computed from the persisted revision using RFC 8785 canonical JSON. Editing the draft after this preview will invalidate the rules and require a new review before submission.</p>
+          </div>
+        )}
 
         <DraftReviewSummary
           status={savedDraft?.status}
@@ -959,23 +1136,31 @@ export default function CreateMarketModal({
             ? <>Stakes in this market are escrowed in <strong>{escrow.label}</strong> (contract {escrow.contractId}), set by the deployed market contract. The proposal collateral above is saved with drafts only.</>
             : 'Reading the escrow asset from the market contract…')}
         </p>}
+        {writesBlocked && (
+          <NetworkGuidanceBanner
+            guidance={networkGuidance}
+            checkingNetwork={checkingNetwork}
+            onCheckNetwork={onCheckNetwork}
+            variant="compact"
+          />
+        )}
         {error && <p className="form-error" role="alert">{error}</p>}
-        {uploadFailed && <button type="button" className="button button-secondary" disabled={busy} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
+        {uploadFailed && <button type="button" className="button button-secondary" disabled={busy || writesBlocked} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
         <div className="dialog-actions" style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
           <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || busy || previewMode || !draftAvailability.canSave} onClick={() => runDraftAction(persistDraft)}>
+          <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || previewMode || !draftAvailability.canSave} onClick={() => runDraftAction(persistDraft)}>
             {draftBusy ? 'Saving…' : savedDraft ? 'Save revision' : 'Save draft'}
           </button>
-          <button type="button" className="button button-primary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || busy || previewMode || !draftAvailability.canSubmit} onClick={submitForReview}>
+          <button type="button" className="button button-primary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || previewMode || !draftAvailability.canSubmit} onClick={submitForReview}>
             {savedDraft?.status === 'changes_requested' ? 'Save & resubmit' : 'Submit for review'}
           </button>
           {draftAvailability.canWithdraw && (
-            <button type="button" className="button button-quiet" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || busy || previewMode} onClick={withdrawProposal}>Withdraw proposal</button>
+            <button type="button" className="button button-quiet" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || previewMode} onClick={withdrawProposal}>Withdraw proposal</button>
           )}
         </div>
         {!draftAvailability.canSubmit && draftAvailability.reason && <p className="form-note" role="status">{draftAvailability.reason}</p>}
         <p className="form-note">Reviewed submissions are saved off-chain first. &ldquo;Create on testnet&rdquo; remains the separate direct on-chain action.</p>
-        <div className="dialog-actions"><button className="button button-primary" disabled={busy || previewMode || !escrow?.label}>{previewMode ? 'Preview only' : busy ? 'Submitting…' : 'Create on testnet'}</button></div>
+        <div className="dialog-actions"><button className="button button-primary" aria-disabled={writesBlocked || undefined} disabled={busy || previewMode || !escrow?.label}>{previewMode ? 'Preview only' : writesBlocked ? 'Switch Freighter to Testnet' : busy ? 'Submitting…' : 'Create on testnet'}</button></div>
       </form>
     </section>
   </div>;

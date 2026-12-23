@@ -18,6 +18,9 @@ export default function Header({
   address,
   busy,
   previewMode,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   search,
   onSearch,
   sidebarCollapsed,
@@ -38,6 +41,8 @@ export default function Header({
   const [walletDropdownOpen, setWalletDropdownOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const walletWrapRef = useRef(null);
+  const walletButtonRef = useRef(null);
+  const menuButtonRef = useRef(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -46,18 +51,36 @@ export default function Header({
     setWalletDropdownOpen(false);
   }, [location.pathname]);
 
-  // Click outside listener for wallet dropdown
+  // Click outside & Escape listener for wallet dropdown and menu
   useEffect(() => {
     function handleClickOutside(event) {
       if (walletWrapRef.current && !walletWrapRef.current.contains(event.target)) {
         setWalletDropdownOpen(false);
       }
     }
+    function handleEscape(event) {
+      if (event.key !== 'Escape') return;
+      if (walletDropdownOpen) {
+        event.preventDefault();
+        setWalletDropdownOpen(false);
+        walletButtonRef.current?.focus();
+      } else if (menuOpen) {
+        event.preventDefault();
+        setMenuOpen(false);
+        menuButtonRef.current?.focus();
+      }
+    }
     if (walletDropdownOpen) {
       document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
     }
-  }, [walletDropdownOpen]);
+    if (walletDropdownOpen || menuOpen) {
+      document.addEventListener('keydown', handleEscape);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, [walletDropdownOpen, menuOpen]);
 
   function handleWalletButtonClick() {
     if (!address) {
@@ -175,6 +198,7 @@ export default function Header({
         {/* Freighter Wallet Container with Dropdown Menu */}
         <div className="wallet-wrap" ref={walletWrapRef}>
           <button
+            ref={walletButtonRef}
             className={`wallet-button${address ? ' has-dropdown' : ''}`}
             aria-label={address ? `Freighter wallet ${shortAddress(address)}. Click for options` : 'Connect Freighter Stellar wallet'}
             title={address ? 'Freighter wallet options' : 'Connect a Stellar wallet with Freighter'}
@@ -193,57 +217,80 @@ export default function Header({
             )}
           </button>
 
-          {address && walletDropdownOpen && (
-            <div className="wallet-dropdown" role="menu" aria-label="Wallet actions">
-              <div className="wallet-dropdown-header">
-                <div className="wallet-dropdown-badge">
-                  <span className="wallet-dot is-connected" />
-                  <span>Stellar Testnet</span>
+              {address && walletDropdownOpen && (
+                <div className="wallet-dropdown" role="menu" aria-label="Wallet actions">
+                  <div className="wallet-dropdown-header">
+                    <div className="wallet-dropdown-badge">
+                      <span className={`wallet-dot ${walletWritable ? 'is-connected' : 'is-warning'}`} />
+                      <span>Observed: {observedLabel}</span>
+                    </div>
+                    <span className="wallet-dropdown-full-address" title={address}>
+                      {shortAddress(address)}
+                    </span>
+                  </div>
+                  {!walletWritable && (
+                    <p className="form-note" role="status" style={{padding: '4px 10px 8px', lineHeight: '16px'}}>
+                      Requested: Stellar Testnet. Writes blocked until Freighter reports Testnet.
+                    </p>
+                  )}
+                  <div className="wallet-dropdown-actions">
+                    {!walletWritable && onCheckNetwork && (
+                      <button
+                        type="button"
+                        className="wallet-dropdown-item"
+                        role="menuitem"
+                        disabled={checkingNetwork}
+                        onClick={() => {
+                          setWalletDropdownOpen(false);
+                          onCheckNetwork();
+                        }}
+                      >
+                        <PhosphorIcon name="refresh" size={16} />
+                        <span>{checkingNetwork ? 'Checking network…' : 'Check Freighter network'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wallet-dropdown-item"
+                      role="menuitem"
+                      onClick={handleCopyAddress}
+                    >
+                      <PhosphorIcon name={copied ? 'check' : 'copy'} size={16} />
+                      <span>{copied ? 'Copied to clipboard' : 'Copy address'}</span>
+                    </button>
+                    <a
+                      className="wallet-dropdown-item"
+                      role="menuitem"
+                      href={`https://stellar.expert/explorer/testnet/account/${address}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => setWalletDropdownOpen(false)}
+                    >
+                      <PhosphorIcon name="globe" size={16} />
+                      <span>View on Explorer</span>
+                    </a>
+                    <button
+                      type="button"
+                      className="wallet-dropdown-item is-destructive"
+                      role="menuitem"
+                      onClick={() => {
+                        setWalletDropdownOpen(false);
+                        onDisconnect?.();
+                      }}
+                    >
+                      <PhosphorIcon name="signOut" size={16} />
+                      <span>Disconnect</span>
+                    </button>
+                  </div>
                 </div>
-                <span className="wallet-dropdown-full-address" title={address}>
-                  {shortAddress(address)}
-                </span>
-              </div>
-              <div className="wallet-dropdown-actions">
-                <button
-                  type="button"
-                  className="wallet-dropdown-item"
-                  role="menuitem"
-                  onClick={handleCopyAddress}
-                >
-                  <PhosphorIcon name={copied ? 'check' : 'copy'} size={16} />
-                  <span>{copied ? 'Copied to clipboard' : 'Copy address'}</span>
-                </button>
-                <a
-                  className="wallet-dropdown-item"
-                  role="menuitem"
-                  href={`https://stellar.expert/explorer/testnet/account/${address}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => setWalletDropdownOpen(false)}
-                >
-                  <PhosphorIcon name="globe" size={16} />
-                  <span>View on Explorer</span>
-                </a>
-                <button
-                  type="button"
-                  className="wallet-dropdown-item is-destructive"
-                  role="menuitem"
-                  onClick={() => {
-                    setWalletDropdownOpen(false);
-                    onDisconnect?.();
-                  }}
-                >
-                  <PhosphorIcon name="signOut" size={16} />
-                  <span>Disconnect</span>
-                </button>
-              </div>
-            </div>
-          )}
+              )}
+            </>;
+          })()}
         </div>
 
         <div className="menu-wrap">
           <button
+            ref={menuButtonRef}
             className="topbar-icon menu-trigger"
             aria-label={menuOpen ? 'Close dashboard menu' : 'Open dashboard menu'}
             title={menuOpen ? 'Close dashboard menu' : 'Open dashboard menu'}

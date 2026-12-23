@@ -62,6 +62,19 @@ test('saved proposals can be reopened with their server-reported status', () => 
   assert.match(modal, /revisionNumber: revision\.revisionNumber/);
 });
 
+test('creator modal shows equality/boundary truth tables and blocks ambiguous equality on submit', () => {
+  assert.match(modal, /BOUNDARY_EXAMPLES/);
+  assert.match(modal, /EQUALITY_EXAMPLES/);
+  assert.match(modal, /validateEqualityRule\(draftForm\.equalityRule\)/);
+  assert.match(modal, /<FieldError name="equalityRule"/);
+  assert.match(modal, /<table/);
+  assert.match(modal, /do not change contract resolution semantics/);
+  const submitStart = modal.indexOf('async function submitForReview()');
+  const persistCall = modal.indexOf('const next = await persistDraft(current);', submitStart);
+  const equalityCheck = modal.indexOf('validateEqualityRule(draftForm.equalityRule)', submitStart);
+  assert.ok(equalityCheck > submitStart && equalityCheck < persistCall);
+});
+
 test('the last opened proposal is restored after a page reload', () => {
   assert.match(modal, /LAST_DRAFT_KEY/);
   assert.match(modal, /readLastDraftId/);

@@ -8,7 +8,9 @@ import {
   isAdminAuthorizedForWallet,
   partitionReviewers,
 } from '../lib/admin-settings.mjs';
+import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 
 const shortAddress = address => formatShortAddress(address, 8, 6);
 
@@ -22,7 +24,7 @@ function sessionError(error) {
   return {status: 'error', message: error.message || 'Backend session check failed.'};
 }
 
-export default function SettingsPage({address, busy, authenticated, authEnabled, user, contractId, rpcUrl, onLogin, onLogout, onConnect, onDisconnect}) {
+export default function SettingsPage({address, busy, authenticated, authEnabled, user, contractId, rpcUrl, networkGuidance = null, checkingNetwork = false, onCheckNetwork, onLogin, onLogout, onConnect, onDisconnect}) {
   const controllerRef = useRef(null);
   if (!controllerRef.current) {
     controllerRef.current = createAdminSettingsController({initialAddress: address});
@@ -97,6 +99,8 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
         ? 'Session expired'
         : 'Not verified';
   const adminMessageIsAlert = adminState.status === 'error' || adminState.status === 'expired';
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const writesBlockedByNetwork = Boolean(address && !walletWritable);
 
   async function checkBackendSession() {
     if (!address || sessionBusy) return;
@@ -173,7 +177,38 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
   return <div className="settings-page">
     <div className="page-heading"><div><p className="eyebrow">PREFERENCES & SECURITY</p><h1>Settings</h1></div></div>
     <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">ACCOUNT</p><h2>RevMarket sign-in</h2><p>Privy keeps your app account separate from Stellar transaction approvals.</p></div><span className={`settings-state${authenticated ? ' is-active' : ''}`}>{authenticated ? 'Signed in' : 'Not signed in'}</span></div><div className="settings-detail-row"><span>Email</span><strong>{email || 'No email linked'}</strong></div><div className="settings-detail-row"><span>Authentication</span><strong>{authEnabled ? 'Privy email and web3 wallet' : 'Unavailable'}</strong></div>{authenticated ? <button className="button button-secondary" onClick={() => onLogout?.()}>Sign out</button> : <button className="button button-secondary" disabled={!authEnabled} onClick={() => onLogin?.()}>Sign in</button>}</section>
-    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">STELLAR WALLET</p><h2>Transaction account</h2><p>Freighter signs transactions on Stellar Testnet. Sign in to RevMarket before connecting; Privy login does not authorize spending.</p></div><span className={`settings-state${address ? ' is-active' : ''}`}>{address ? 'Connected' : 'Disconnected'}</span></div><div className="settings-detail-row"><span>Address</span><strong>{address ? shortAddress(address) : 'No Freighter account connected'}</strong></div>{address ? <button className="button button-secondary" disabled={busy} onClick={onDisconnect}>Disconnect Freighter</button> : authenticated && <button className="button button-secondary" disabled={busy} onClick={onConnect}>Connect Freighter</button>}</section>
+    <section className="settings-section">
+      <div className="settings-section-heading">
+        <div>
+          <p className="eyebrow">STELLAR WALLET</p>
+          <h2>Transaction account</h2>
+          <p>Freighter signs transactions on Stellar Testnet only. Sign in to RevMarket before connecting; Privy login does not authorize spending.</p>
+        </div>
+        <span className={`settings-state${address ? (walletWritable ? ' is-active' : ' is-warning') : ''}`}>
+          {address ? (walletWritable ? 'Connected' : 'Read-only') : 'Disconnected'}
+        </span>
+      </div>
+      <div className="settings-detail-row"><span>Address</span><strong>{address ? shortAddress(address) : 'No Freighter account connected'}</strong></div>
+      <div className="settings-detail-row"><span>Observed wallet network</span><strong>{networkGuidance ? networkGuidance.observedLabel : (address ? 'Stellar Testnet' : 'Wallet not connected')}</strong></div>
+      <div className="settings-detail-row"><span>Requested / required network</span><strong>{networkGuidance ? networkGuidance.requestedLabel : 'Stellar Testnet (required for writes)'}</strong></div>
+      <div className="settings-detail-row"><span>Write access</span><strong>{writesBlockedByNetwork ? 'Blocked (safe read-only mode)' : address ? 'Enabled on Stellar Testnet' : 'Connect Freighter on Stellar Testnet'}</strong></div>
+      {writesBlockedByNetwork && (
+        <NetworkGuidanceBanner
+          guidance={networkGuidance}
+          checkingNetwork={checkingNetwork}
+          onCheckNetwork={onCheckNetwork}
+          variant="full"
+        />
+      )}
+      <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
+        {address ? <button className="button button-secondary" disabled={busy} onClick={onDisconnect}>Disconnect Freighter</button> : authenticated && <button className="button button-secondary" disabled={busy} onClick={onConnect}>Connect Freighter</button>}
+        {!address && onCheckNetwork && (
+          <button type="button" className="button button-quiet" disabled={checkingNetwork} onClick={onCheckNetwork}>
+            {checkingNetwork ? 'Checking Freighter…' : 'Check Freighter network'}
+          </button>
+        )}
+      </div>
+    </section>
     <section className="settings-section">
       <div className="settings-section-heading">
         <div>
@@ -185,9 +220,24 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
       </div>
       <div className="settings-detail-row"><span>Session wallet</span><strong>{address ? shortAddress(address) : 'Connect a Freighter wallet first'}</strong></div>
       <button className="button button-secondary" disabled={!address || sessionBusy} onClick={checkBackendSession}>{sessionBusy ? 'Checking session…' : sessionState.status === 'signed-in' ? 'Check backend session' : 'Check or sign in'}</button>
+      <SessionOnboardingHelp feature="session" />
       {sessionState.message && <p className={sessionState.status === 'error' || sessionState.status === 'unavailable' ? 'form-error' : 'form-note'} role={sessionState.status === 'error' || sessionState.status === 'unavailable' ? 'alert' : 'status'}>{sessionState.message}</p>}
     </section>
-    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">NETWORK</p><h2>Stellar Testnet</h2><p>Market creation and positions use the configured Soroban contract.</p></div><span className="settings-state is-active">Testnet</span></div><div className="settings-detail-row"><span>RPC host</span><strong>{rpcHost}</strong></div><div className="settings-detail-row"><span>Contract</span><strong>{contractId || 'Not configured'}</strong></div><div className="settings-detail-row"><span>Market status</span><strong>{contractId ? 'Reading from contract' : 'Read-only: no contract configured'}</strong></div></section>
+    <section className="settings-section">
+      <div className="settings-section-heading">
+        <div>
+          <p className="eyebrow">NETWORK</p>
+          <h2>Stellar Testnet</h2>
+          <p>Market creation and positions target the configured Testnet Soroban contract. Freighter must be manually set to Test Net in the extension before writes are enabled; read-only browsing works on any network state.</p>
+        </div>
+        <span className="settings-state is-active">Testnet</span>
+      </div>
+      <div className="settings-detail-row"><span>App target network</span><strong>Stellar Testnet (Test SDF Network ; September 2015)</strong></div>
+      <div className="settings-detail-row"><span>Observed Freighter network</span><strong>{networkGuidance ? networkGuidance.observedLabel : 'Not yet observed'}</strong></div>
+      <div className="settings-detail-row"><span>RPC host</span><strong>{rpcHost}</strong></div>
+      <div className="settings-detail-row"><span>Contract</span><strong>{contractId || 'Not configured'}</strong></div>
+      <div className="settings-detail-row"><span>Market status</span><strong>{contractId ? (writesBlockedByNetwork ? 'Read-only: Freighter not on Testnet' : 'Reading from contract') : 'Read-only: no contract configured'}</strong></div>
+    </section>
     <section className="settings-section">
       <div className="settings-section-heading">
         <div>
@@ -200,11 +250,12 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
       <button
         type="button"
         className="button button-secondary"
-        disabled={!address || adminState.verifying}
+        disabled={!address || adminState.verifying || writesBlockedByNetwork}
         onClick={handleVerifySuperAdmin}
       >
         {adminState.verifying ? 'Verifying wallet…' : isAuthorized ? 'Refresh admin access' : 'Verify super-admin access'}
       </button>
+      <SessionOnboardingHelp feature="admin" />
       {adminState.message && (
         <p className={adminMessageIsAlert ? 'form-error' : 'form-note'} role={adminMessageIsAlert ? 'alert' : 'status'}>
           {adminState.message}
