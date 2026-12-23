@@ -29,11 +29,12 @@ The worker logs `worker_settlement_review` with reason code `sources_need_review
 
 ```js
 import { createAttemptStore } from './service/attempts.mjs';
+import { Networks } from './shared/stellar.mjs';
 const store = createAttemptStore('path/to/attempts.sqlite');
-for (const row of store.listReviews('testnet', contractId, marketId)) console.log(row.created_at, row.reason_code, row.record);
+for (const row of store.listReviews(Networks.TESTNET, contractId, marketId)) console.log(row.created_at, row.reason_code, row.record);
 ```
 
-Rows are ordered by `created_at`, then `review_hash`.
+The network key is the full passphrase the worker uses, not the word `testnet`. Rows are ordered by `created_at`, then `review_hash`.
 
 ## What it does not do
 
