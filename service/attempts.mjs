@@ -26,6 +26,11 @@ export function createAttemptStore(path) {
     evidence_hash TEXT NOT NULL, method TEXT NOT NULL, created_at INTEGER NOT NULL,
     PRIMARY KEY(network, contract, market)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS settlement_reviews (
+    network TEXT NOT NULL, contract TEXT NOT NULL, market INTEGER NOT NULL,
+    review_hash TEXT NOT NULL, reason_code TEXT NOT NULL, record TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY(network, contract, market, review_hash)
+  )`);
   const retryDelay = failures => Math.min(300, 5 * (2 ** Math.max(0, failures - 1)));
   return {
     get(network, contract, market) {
@@ -72,6 +77,17 @@ export function createAttemptStore(path) {
         db.exec('ROLLBACK');
         throw e;
       }
+    },
+    recordReview({ network, contract, market, reviewHash, reasonCode, record, createdAt = Math.floor(Date.now() / 1000) }) {
+      const result = db.prepare(`INSERT INTO settlement_reviews(network, contract, market, review_hash, reason_code, record, created_at)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(network, contract, market, review_hash) DO NOTHING`)
+        .run(network, contract, market, reviewHash, reasonCode, JSON.stringify(record), createdAt);
+      return { created: result.changes > 0 };
+    },
+    listReviews(network, contract, market) {
+      return db.prepare(`SELECT * FROM settlement_reviews WHERE network=? AND contract=? AND market=?
+        ORDER BY created_at, review_hash`).all(network, contract, market)
+        .map(row => ({ ...row, record: JSON.parse(row.record) }));
     },
     begin(attempt) {
       db.exec('BEGIN IMMEDIATE');
