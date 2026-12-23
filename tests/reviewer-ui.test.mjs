@@ -110,6 +110,29 @@ test('only authorized roles can read the queue', async t => {
   assert.equal((await s.f.call('/review-queue', {cookie: s.cc})).status, 403);
 });
 
+test('reviewers can compare the submitted revision with its predecessor without widening draft access', async t => {
+  const s = await scenario(t);
+  const created = await s.f.call('/drafts', {method: 'POST', cookie: s.cc, body: draftBody()});
+  assert.equal(created.status, 201);
+  const revised = await s.f.call('/drafts/' + created.body.id, {
+    method: 'PUT',
+    cookie: s.cc,
+    body: draftBody({question: 'Revised reviewer comparison question', expectedRevisionId: created.body.revisionId}),
+  });
+  assert.equal(revised.status, 200);
+  assert.equal((await s.f.call('/drafts/' + created.body.id + '/submit', {method: 'POST', cookie: s.cc, body: {}})).status, 200);
+
+  const reviewerView = await s.f.call('/drafts/' + created.body.id, {cookie: s.cr});
+  assert.equal(reviewerView.status, 200);
+  assert.equal(reviewerView.body.revisions.length, 2);
+  assert.equal(reviewerView.body.revisions[0].id, revised.body.revisionId);
+  assert.equal(reviewerView.body.revisions[1].id, created.body.revisionId);
+  assert.equal(reviewerView.body.revisions[0].question, 'Revised reviewer comparison question');
+
+  const strangerCookie = await s.f.login(Keypair.random());
+  assert.equal((await s.f.call('/drafts/' + created.body.id, {cookie: strangerCookie})).status, 403);
+});
+
 test('review queue returns only the four supported statuses to authorized readers', async t => {
   const s = await scenario(t);
   const pendingId = await submittedDraft(s.f, s.cc);
@@ -237,6 +260,10 @@ test('reviewer route and exact-revision controls are wired into the app', () => 
   assert.match(page, /filteredQueue\.map/);
   assert.match(backendApi, /d\.status IN \('submitted','changes_requested','rejected','approved'\)/);
   assert.match(page, /Inspect saved revision/);
+  assert.match(page, /Changes from previous revision/);
+  assert.match(page, /diffRevisions\\(selected\\.previousRevision, selected\\.revision\\)/);
+  assert.match(page, /Before: /);
+  assert.match(page, /After: /);
   assert.match(page, /expectedRevisionId: selected\.revision\.id/);
   assert.match(page, /submitReview\(selected\.draft\.id, payload\)/);
   assert.match(page, /decisionErrorFeedback\(err\)/);

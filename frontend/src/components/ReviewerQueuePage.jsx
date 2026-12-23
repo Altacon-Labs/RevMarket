@@ -9,6 +9,7 @@ import {
   CHANGE_REQUEST_REASON_MIN_LENGTH,
   buildReviewPayload,
   decisionAvailability,
+  diffRevisions,
   decisionErrorFeedback,
   formatReviewDecision,
   formatUtcSeconds,
@@ -97,7 +98,8 @@ export default function ReviewerQueuePage() {
       const result = await getDraft(draftId);
       const revision = result?.revisions?.[0];
       if (!revision || !result?.draft) throw new Error('This queue item has no readable saved revision.');
-      setSelected({draft: result.draft, revision, reviews: result.reviews || []});
+      const previousRevision = result.revisions[1] || null;
+      setSelected({draft: result.draft, revision, previousRevision, reviews: result.reviews || []});
       setDecision('');
       setReasonCategory('');
       setReason('');
@@ -148,13 +150,9 @@ export default function ReviewerQueuePage() {
   }
 
   const availability = decisionAvailability(session, selected?.draft || {});
-  const selectedRevisionReviews = selected
-    ? (selected.reviews || [])
-      .filter(item => item.revisionId === selected.revision.id)
-      .map(formatReviewDecision)
+  const revisionChanges = selected?.previousRevision
+    ? diffRevisions(selected.previousRevision, selected.revision)
     : [];
-  const selectedCategory = CHANGE_REQUEST_REASON_CATEGORIES.find(entry => entry.id === reasonCategory) || null;
-  const trimmedReasonLength = reason.trim().length;
   const filteredQueue = queue.filter(item => (
     statusFilter === 'all' ||
     (statusFilter === 'pending' ? item.status === 'submitted' : item.status === statusFilter)
@@ -223,21 +221,22 @@ export default function ReviewerQueuePage() {
           <div className="panel-heading"><div><h2>Decision</h2><p>The exact saved revision ID is sent with every decision.</p></div></div>
           {!selected && <p className="form-note" role="status">Select a queued draft to load its saved rules.</p>}
           {selected && <>
-            <RevisionRules revision={selected.revision} />
-            {selectedRevisionReviews.length > 0 && (
-              <section aria-label="Decisions on this revision" className="form-note" style={{display: 'grid', gap: '6px', padding: '10px 12px'}}>
-                <strong style={{color: '#f2f4f6'}}>Decisions on revision #{selected.revision.revisionNumber}</strong>
-                {selectedRevisionReviews.map((review, index) => (
-                  <div key={review.id ?? index} style={{display: 'grid', gap: '2px'}}>
-                    <p className="form-note" style={{margin: 0}}>
-                      <span className="status-pill">{statusLabel(review.decision)}</span>
-                      {review.reasonCategoryLabel && <> · <strong>{review.reasonCategoryLabel}</strong></>}
-                    </p>
-                    {review.reason && <p className="form-note" style={{margin: 0, whiteSpace: 'pre-wrap'}}>{review.reason}</p>}
-                  </div>
-                ))}
-              </section>
-            )}
+            <section className="form-note" aria-label="Changes from previous revision" style={{display: 'grid', gap: '10px', padding: '12px 14px'}}>
+              <div>
+                <strong style={{color: '#f2f4f6'}}>Revision comparison</strong>
+                <p style={{margin: '4px 0 0'}}>Comparing revision #{selected.previousRevision?.revisionNumber ?? '—'} (ID {selected.previousRevision?.id ?? '—'}) with revision #{selected.revision.revisionNumber || '?'} (ID {selected.revision.id ?? '?'}) currently under review.</p>
+              </div>
+              {!selected.previousRevision && <p role="status" style={{margin: 0}}>This is the first saved revision; there is no earlier revision to compare.</p>}
+              {selected.previousRevision && revisionChanges.length === 0 && <p role="status" style={{margin: 0}}>No editable fields changed from the previous revision.</p>}
+              {revisionChanges.map(change => (
+                <div key={change.field} style={{display: 'grid', gap: '4px', borderTop: '1px solid #39434c', paddingTop: '8px'}}>
+                  <strong>{change.label} · {change.kind}</strong>
+                  {change.kind !== 'added' && <div><span style={{color: '#9aa7b1'}}>Before: </span><pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, font: 'inherit'}}>{change.before}</pre></div>}
+                  {change.kind !== 'removed' && <div><span style={{color: '#9aa7b1'}}>After: </span><pre style={{whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', margin: 0, font: 'inherit'}}>{change.after}</pre></div>}
+                </div>
+              ))}
+            </section>
+                        <RevisionRules revision={selected.revision} />
             {availability.reason && <p className="form-note" role="status">{availability.reason}</p>}
             <form className="dialog-form" onSubmit={submitDecision} style={{padding: 0}}>
               <label>Decision
