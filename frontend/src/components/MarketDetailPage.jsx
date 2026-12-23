@@ -7,6 +7,7 @@ import {fetchPriceCandles} from '../lib/market-data.mjs';
 import MarketAvatar from './MarketAvatar.jsx';
 import MiniChart from './MiniChart.jsx';
 import SettlementEvidence from './SettlementEvidence.jsx';
+import ResolverEvidenceReview from './ResolverEvidenceReview.jsx';
 import TimestampContext from './TimestampContext.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
@@ -307,6 +308,9 @@ export default function MarketDetailPage({
             contractId={contractId}
             refundable={timedOut || market.status === 3}
           />
+          {(market.status === 1 || market.resolverReview) && (
+            <ResolverEvidenceReview market={market} viewerAddress={address} />
+          )}
         </div>
         <aside className="detail-trade-column">
           <section className="trade-panel" aria-label="Trade this market">
