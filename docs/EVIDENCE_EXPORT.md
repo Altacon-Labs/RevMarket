@@ -77,7 +77,9 @@ certutil -hashfile <digest>.json SHA256          # Windows
 Get-FileHash <digest>.json -Algorithm SHA256     # Windows PowerShell (prints uppercase hex)
 ```
 
-Do not open and re-save the file in an editor first. Any change to whitespace, key order or line endings changes the hash. Once the in-browser verifier (issue #14) is available, it performs the same comparison and also checks that the file's contract ID, market ID, question and close time match the selected market.
+Do not open and re-save the file in an editor first. Any change to whitespace, key order or line endings changes the hash. The in-browser verifier on the market page performs the same comparison and also checks that the file's contract ID, market ID, question and close time match the selected market.
+
+Point recipients to [EVIDENCE_USER_GUIDE.md](EVIDENCE_USER_GUIDE.md) for the full steps, including how to find the digest and what a missing or mismatched result means.
 
 Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.
 
