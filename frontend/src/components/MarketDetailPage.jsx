@@ -7,6 +7,7 @@ import {fetchPriceCandles} from '../lib/market-data.mjs';
 import MarketAvatar from './MarketAvatar.jsx';
 import MiniChart from './MiniChart.jsx';
 import SettlementEvidence from './SettlementEvidence.jsx';
+import TimestampContext from './TimestampContext.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
 const chartRanges = {
@@ -27,6 +28,9 @@ export default function MarketDetailPage({
   busy,
   now,
   previewMode,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   onPredict,
   onClaim,
   onRequest,
@@ -51,6 +55,7 @@ export default function MarketDetailPage({
   });
   const [retryCount, setRetryCount] = useState(0);
   const requestSeq = useRef(0);
+  const liveStateRef = useRef({amount, side, market: null, position: null});
 
   useEffect(() => {
     setSide(parseMarketSide(location.search));
@@ -66,6 +71,8 @@ export default function MarketDetailPage({
         ? directState.position
         : null
     : null;
+  liveStateRef.current = {amount, side, market, position};
+  const getLiveRequest = () => ({marketId: liveStateRef.current.market?.id, market: liveStateRef.current.market, position: liveStateRef.current.position, side: liveStateRef.current.side, amount: liveStateRef.current.amount});
 
   useEffect(() => {
     if (!parsedId.valid) {
@@ -220,6 +227,8 @@ export default function MarketDetailPage({
   const estimatedPayout = estimateLegacyPayout({yesPool, noPool, side, stake: stakeUnits});
 
   const isUserConnected = Boolean(address);
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : isUserConnected;
+  const writesBlocked = isUserConnected && !walletWritable;
 
   return (
     <div className="market-detail-page">
@@ -235,7 +244,7 @@ export default function MarketDetailPage({
             <p className="detail-meta">
               <span className="status-pill">{status}</span>
               <span>Total Volume: <strong>{formatAmount(totalPool)} XLM</strong></span>
-              <span>Closes {new Date(Number(market.closes_at) * 1000).toLocaleString()}</span>
+              <span><TimestampContext value={market.closes_at} inline prefix="Closes " /></span>
             </p>
           </div>
         </div>
@@ -299,12 +308,20 @@ export default function MarketDetailPage({
           <section className="trade-panel" aria-label="Trade this market">
             <p className="eyebrow">LEGACY ON-CHAIN MARKET</p>
             <h2>{position && BigInt(position.amount) > 0n ? 'Your position' : 'Take a position'}</h2>
+            {writesBlocked && (
+              <NetworkGuidanceBanner
+                guidance={networkGuidance}
+                checkingNetwork={checkingNetwork}
+                onCheckNetwork={onCheckNetwork}
+                variant="compact"
+              />
+            )}
             {position && BigInt(position.amount) > 0n ? (
               <div className="position-note" role="status">
                 You hold <strong>{position.side === 0 ? 'YES' : 'NO'}</strong> with {formatAmount(position.amount)} XLM staked.
               </div>
             ) : canPredict && isUserConnected ? (
-              <form className="detail-trade-form" onSubmit={event => {event.preventDefault(); onPredict(market.id, side, amount);}}>
+              <form className="detail-trade-form" onSubmit={event => {event.preventDefault(); onPredict(market.id, side, amount, {market, position, getLiveRequest});}}>
                 <div className="trade-outcome yes-outcome">
                   <span>YES pool share</span><strong>{yesShare === null ? '—' : `${yesShare.toFixed(2)}%`}</strong>
                 </div>
@@ -322,7 +339,7 @@ export default function MarketDetailPage({
                 </label>
                 <p className="position-note">Estimated payout (legacy settlement): <strong>{estimatedPayout === null ? '—' : `${formatAmount(estimatedPayout)} XLM`}</strong></p>
                 <p className="position-note">Confirm to review and sign this transaction in Freighter. Connecting your wallet does not authorize spending.</p>
-                <button type="submit" className="button button-primary market-submit" disabled={busy || numericAmount <= 0}>Confirm position</button>
+                <button type="submit" className="button button-primary market-submit" disabled={busy || writesBlocked || numericAmount <= 0}>Confirm position</button>
               </form>
             ) : !isUserConnected && !previewMode ? (
               <div className="detail-trade-form">
@@ -337,10 +354,10 @@ export default function MarketDetailPage({
               <p className="preview-note">This market is not accepting new positions.</p>
             )}
             {isUserConnected && !previewMode && market.status === 0 && closed && !timedOut && (
-              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id)}>Request resolution</button>
+              <button type="button" className="button button-secondary market-submit" disabled={busy || writesBlocked} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
             )}
             {canClaim && (
-              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => onClaim(market.id)}>
+              <button type="button" className="button button-primary market-submit" disabled={busy || writesBlocked} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
                 Claim {market.status === 2 ? 'payout' : 'refund'}
               </button>
             )}

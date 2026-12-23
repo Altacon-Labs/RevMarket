@@ -65,6 +65,38 @@ async function navigate(page, path) {
   }, path);
 }
 
+async function confirmTransactionPreview(page) {
+  const dialog = page.getByTestId('transaction-preview');
+  await dialog.waitFor();
+  if (await page.evaluate(() => window.innerWidth <= 760)) {
+    const layout = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="transaction-preview"]');
+      const actions = panel?.querySelector('.dialog-actions');
+      const buttons = [...(actions?.querySelectorAll('button') || [])];
+      const rect = element => {
+        const box = element.getBoundingClientRect();
+        return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height};
+      };
+      return {
+        viewport: {width: window.innerWidth, height: window.innerHeight},
+        panel: panel ? rect(panel) : null,
+        actions: actions ? rect(actions) : null,
+        buttons: buttons.map(rect),
+      };
+    });
+    if (!layout.panel || layout.panel.left < 0 || layout.panel.right > layout.viewport.width) {
+      throw new Error(`Mobile transaction dialog exceeds viewport: ${JSON.stringify(layout)}`);
+    }
+    if (layout.buttons.length !== 2 || layout.buttons.some(button =>
+      button.height < 40 || button.left < 0 || button.right > layout.viewport.width ||
+      button.top < 0 || button.bottom > layout.viewport.height
+    )) {
+      throw new Error(`Mobile transaction confirm/cancel controls are not fully visible and tappable: ${JSON.stringify(layout)}`);
+    }
+  }
+  await page.getByRole('button', {name: 'Confirm and sign in Freighter'}).click();
+}
+
 async function switchWallet(page, address) {
   if (new URL(page.url()).pathname !== '/settings') {
     await page.getByRole('button', {name: 'Settings'}).click();
@@ -105,7 +137,7 @@ const backend = start(process.execPath, ['--experimental-sqlite', 'backend/serve
   CONTRACT_ID: contractId,
   INDEXER_STALE_AFTER_SECONDS: '120',
 });
-const frontend = start(process.execPath, [join(process.cwd(), 'node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
+const frontend = start(process.execPath, [join(process.cwd(), 'node_modules', 'vite', 'bin', 'vite.js'), '--host', '127.0.0.1', '--port', '5173', '--strictPort'], {
   VITE_E2E_TEST_MODE: 'true',
   VITE_CONTRACT_ID: contractId,
   VITE_READ_ACCOUNT: admin.publicKey(),
@@ -116,7 +148,10 @@ try {
   await waitFor('http://127.0.0.1:3001/api/health', backend);
   await waitFor(origin, frontend);
 
-  browser = await chromium.launch({headless: true});
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
+  });
   await testOnboarding(browser, origin);
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -160,27 +195,62 @@ try {
       });
     }
     const positions = new Map();
+    const preparedPreviews = new Map();
+    let preparedSequence = 0;
+    function applyFixtureWrite(source, method, args = []) {
+      const id = Number((method === 'predict' || method === 'claim' ? args?.[1] : args?.[0])?.u32?.() ?? 1);
+      const market = markets.get(id);
+      if (!market) throw new Error('Unknown fixture market');
+      if (method === 'predict') {
+        const side = Number(args?.[2]?.u32?.() ?? 0);
+        positions.set(`${source}:${id}`, {amount: 10_000_000n, side, claimed: false});
+        if (side === 0) market.yes_pool += 10_000_000n;
+        else market.no_pool += 10_000_000n;
+      } else if (method === 'request') {
+        market.status = 1;
+      } else if (method === 'claim') {
+        const position = positions.get(`${source}:${id}`);
+        if (!position || position.claimed) throw new Error('No unclaimed fixture position');
+        position.claimed = true;
+        position.amount = 0n;
+      } else {
+        throw new Error(`Unexpected fixture write: ${method}`);
+      }
+      return {hash: `fixture-${method}-${id}-${Date.now()}`};
+    }
     const state = {
       wallet: {
         address: initialWallet,
         connected: false,
+        extensionAvailable: true,
+        rejectNextConnection: false,
         rejectNextSign: false,
+        networkPassphrase: 'Test SDF Network ; September 2015',
+        calls: {requestAccess: 0, signMessage: 0, signTransaction: 0},
         pendingSignatures: {},
         async requestAccess() {
+          this.calls.requestAccess++;
+          if (!this.extensionAvailable) return {error: 'Freighter extension is not available'};
+          if (this.rejectNextConnection) {
+            this.rejectNextConnection = false;
+            return {error: 'User declined the Freighter connection request'};
+          }
           this.connected = true;
           return {address: this.address};
         },
         async getAddress() { return {address: this.address}; },
-        async getNetworkDetails() { return {networkPassphrase: 'Test SDF Network ; September 2015'}; },
+        async getNetworkDetails() { return {networkPassphrase: this.networkPassphrase}; },
         async isConnected() { return this.connected; },
         async isAllowed() { return this.connected; },
         async signMessage() {
           const wallet = state.wallet;
+          wallet.calls.signMessage++;
           const signedMessage = wallet.pendingSignatures[wallet.address];
           if (!signedMessage) return {error: 'No deterministic signature was prepared'};
           return {signedMessage, signerAddress: wallet.address};
         },
         async signTransaction(xdr) {
+          this.calls.signTransaction++;
           if (this.rejectNextSign) {
             this.rejectNextSign = false;
             throw new Error('Wallet signature declined');
@@ -188,6 +258,7 @@ try {
           return {signedTxXdr: xdr, signerAddress: this.address};
         },
       },
+      appLoginRequests: 0,
       client: {
         async read(source, method, args = []) {
           if (method === 'count') return markets.size;
@@ -203,27 +274,24 @@ try {
           throw new Error(`Unexpected fixture read: ${method}`);
         },
         async deploymentToken() { return 'fixture-token'; },
+        async previewTransaction(source, method, args = []) {
+          const hash = (++preparedSequence).toString(16).padStart(64, '0');
+          preparedPreviews.set(hash, {source, method, args});
+          return {xdr: 'deterministic-fixture-xdr', hash, fee: 10_000n, sequence: '1', networkPassphrase: 'Test SDF Network ; September 2015', method};
+        },
+        async signPreview(prepared, sign) {
+          await sign(prepared.xdr, prepared.networkPassphrase);
+          return prepared.xdr;
+        },
+        async writePrepared(signedXdr, hash) {
+          const record = preparedPreviews.get(hash);
+          if (!record) throw new Error('Unknown prepared fixture transaction');
+          preparedPreviews.delete(hash);
+          return applyFixtureWrite(record.source, record.method, record.args);
+        },
         async write(source, sign, method, args = []) {
           await sign('deterministic-fixture-xdr', 'Test SDF Network ; September 2015');
-          const id = Number((method === 'predict' || method === 'claim' ? args?.[1] : args?.[0])?.u32?.() ?? 1);
-          const market = markets.get(id);
-          if (!market) throw new Error('Unknown fixture market');
-          if (method === 'predict') {
-            const side = Number(args?.[2]?.u32?.() ?? 0);
-            positions.set(`${source}:${id}`, {amount: 10_000_000n, side, claimed: false});
-            if (side === 0) market.yes_pool += 10_000_000n;
-            else market.no_pool += 10_000_000n;
-          } else if (method === 'request') {
-            market.status = 1;
-          } else if (method === 'claim') {
-            const position = positions.get(`${source}:${id}`);
-            if (!position || position.claimed) throw new Error('No unclaimed fixture position');
-            position.claimed = true;
-            position.amount = 0n;
-          } else {
-            throw new Error(`Unexpected fixture write: ${method}`);
-          }
-          return {hash: `fixture-${method}-${id}-${Date.now()}`};
+          return applyFixtureWrite(source, method, args);
         },
       },
       advanceClose(id) {
@@ -257,6 +325,67 @@ try {
     }, {address: challenge.wallet, signature});
     await route.fulfill({response, body: JSON.stringify(challenge)});
   });
+
+  // First-time users can browse publicly without app login, wallet access, or signatures.
+  await page.goto(`${origin}/markets`);
+  await page.getByRole('heading', {name: 'Prediction markets'}).waitFor();
+  const publicMarket = page.locator('.market-card').filter({hasText: 'Will browser fixture market settle YES?'});
+  await publicMarket.waitFor();
+  await publicMarket.click();
+  await page.getByRole('heading', {name: 'Will browser fixture market settle YES?'}).waitFor();
+  await page.getByRole('button', {name: 'Sign in (optional)', exact: true}).waitFor();
+  const browsingActivity = await page.evaluate(() => ({
+    appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
+    ...window.__REVMARKET_E2E__.wallet.calls,
+  }));
+  if (
+    browsingActivity.appLoginRequests !== 0 ||
+    browsingActivity.requestAccess !== 0 ||
+    browsingActivity.signMessage !== 0 ||
+    browsingActivity.signTransaction !== 0
+  ) {
+    throw new Error(`Public browsing unexpectedly invoked login, wallet access, or signing: ${JSON.stringify(browsingActivity)}`);
+  }
+
+  const connectButton = page.getByRole('button', {name: 'Connect Freighter Stellar wallet'});
+  await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.extensionAvailable = false; });
+  await connectButton.click();
+  await page.locator('.status-message').getByText(/Freighter extension is not available/).waitFor();
+
+  await page.evaluate(() => {
+    window.__REVMARKET_E2E__.wallet.extensionAvailable = true;
+    window.__REVMARKET_E2E__.wallet.rejectNextConnection = true;
+  });
+  await connectButton.click();
+  await page.locator('.status-message').getByText(/User declined the Freighter connection request/).waitFor();
+
+  await page.evaluate(() => {
+    window.__REVMARKET_E2E__.wallet.networkPassphrase = 'Public Global Stellar Network ; September 2015';
+  });
+  await connectButton.click();
+  await page.locator('.status-message').getByText('Switch Freighter to Stellar Testnet').waitFor();
+
+  await page.evaluate(() => {
+    window.__REVMARKET_E2E__.wallet.networkPassphrase = 'Test SDF Network ; September 2015';
+  });
+  await connectButton.click();
+  await page.getByText('Wallet connected to Stellar Testnet.').waitFor();
+  const connectedWithoutLogin = await page.evaluate(() => ({
+    appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
+    address: window.__REVMARKET_E2E__.wallet.address,
+    ...window.__REVMARKET_E2E__.wallet.calls,
+  }));
+  if (
+    connectedWithoutLogin.appLoginRequests !== 0 ||
+    !connectedWithoutLogin.address ||
+    connectedWithoutLogin.signMessage !== 0 ||
+    connectedWithoutLogin.signTransaction !== 0
+  ) {
+    throw new Error(`Freighter connection triggered unexpected login/signing or returned no account: ${JSON.stringify(connectedWithoutLogin)}`);
+  }
+
+  // Start the existing session and market-lifecycle scenarios with a fresh anonymous page fixture.
+  await page.reload();
 
   // Settings: connect a deterministic Testnet wallet, establish a session and manage a reviewer.
   await page.goto(`${origin}/settings`);
@@ -332,12 +461,22 @@ try {
   const firstCard = page.locator('.market-card').filter({hasText: 'Will browser fixture market settle YES?'});
   await firstCard.getByRole('button', {name: 'YES'}).click();
   await page.getByRole('button', {name: 'Confirm position'}).click();
+  await confirmTransactionPreview(page);
   await page.getByText(/Confirmed: fixture-predict-1/).waitFor();
+  const anonymousTrade = await page.evaluate(() => ({
+    appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
+    transactionSignatures: window.__REVMARKET_E2E__.wallet.calls.signTransaction,
+  }));
+  if (anonymousTrade.appLoginRequests !== 0 || anonymousTrade.transactionSignatures !== 1) {
+    throw new Error(`Confirmed fixture trade did not stay wallet-only: ${JSON.stringify(anonymousTrade)}`);
+  }
 
   await page.evaluate(() => window.__REVMARKET_E2E__.advanceClose(1));
   await page.getByRole('button', {name: 'My positions'}).click();
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.getByRole('button', {name: 'Request'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-request-1/).waitFor();
   await page.evaluate(() => window.__REVMARKET_E2E__.resolve(1));
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
 
@@ -399,20 +538,30 @@ try {
   await page.getByRole('button', {name: 'My positions'}).click();
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.getByRole('button', {name: 'Claim'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-claim-1/).waitFor();
 
   // Timeout refund path.
   await navigate(page, '/event/will-browser-fixture-timeout-refund-work#2');
   await page.getByRole('button', {name: 'Confirm position'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-predict-2/).waitFor();
   await page.evaluate(() => window.__REVMARKET_E2E__.advanceDeadline(2));
   await page.getByRole('button', {name: 'My positions'}).click();
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.getByRole('button', {name: 'Claim'}).click();
+  await confirmTransactionPreview(page);
+  await page.getByText(/Confirmed: fixture-claim-2/).waitFor();
 
-  // Wallet rejection must remain visible and must not create a position.
+  // Wallet rejection and cancellation remain reachable on a narrow touch viewport.
+  await page.setViewportSize({width: 320, height: 700});
   await navigate(page, '/event/will-browser-fixture-reject-a-wallet-signature#3');
   await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.rejectNextSign = true; });
   await page.getByRole('button', {name: 'Confirm position'}).click();
+  await confirmTransactionPreview(page);
   await page.locator('.status-message').getByText(/Wallet signature declined/).waitFor();
+  await page.getByRole('button', {name: 'Cancel'}).click();
+  await page.setViewportSize({width: 1280, height: 900});
 
   // A reviewer API outage is surfaced as an error rather than a false successful refresh.
   await switchWallet(page, admin.publicKey());
@@ -422,7 +571,7 @@ try {
   await page.getByRole('button', {name: 'Refresh', exact: true}).click();
   await page.locator('.form-error').waitFor();
 
-  console.log('Browser fixture scenarios passed: Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
+  console.log('Browser fixture scenarios passed: anonymous public browse and Freighter success/denial/missing-extension/wrong-network outcomes; Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
 } catch (error) {
   console.error(`Frontend server output:\n${frontend.output()}`);
   console.error(`Backend server output:\n${backend.output()}`);

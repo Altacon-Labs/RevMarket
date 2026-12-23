@@ -1,13 +1,15 @@
 import {useEffect, useRef, useState} from 'react';
 import {Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
-import {createClient, normalizeMarket, sc} from '../../shared/stellar.mjs';
-import {formatAmount, parseAmount} from '../../shared/amount.mjs';
+import {createClient, Networks, normalizeMarket, sc} from '../../shared/stellar.mjs';
+import {formatAmount} from '../../shared/amount.mjs';
 import {connect, checkWallet, signer, getExistingAddress} from './lib/wallet.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
 import {createdMarketId, describeEscrow, prepareLegacyCreate, withLegacyArtwork} from './lib/legacy-create.mjs';
+import {attachFeeEstimate, buildInvocation, buildTransactionIntent, validateTransactionIntent} from './lib/transaction-intent.mjs';
 import {MOCK_MARKETS} from './lib/mock-data.mjs';
+import NetworkGuidanceBanner from './components/NetworkGuidanceBanner.jsx';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import StatsBar from './components/StatsBar.jsx';
@@ -22,6 +24,8 @@ import InfoPage from './components/InfoPage.jsx';
 import NotFoundPage from './components/NotFoundPage.jsx';
 import ActivityPage from './components/ActivityPage.jsx';
 import PublicationIntentPage from './components/PublicationIntentPage.jsx';
+import GuidanceChecklist from './components/GuidanceChecklist.jsx';
+import TransactionPreviewDialog from './components/TransactionPreviewDialog.jsx';
 
 const env = import.meta.env;
 const statuses = ['Open', 'Resolution requested', 'Settled', 'Refundable'];
@@ -35,6 +39,19 @@ try {
   client = null;
 }
 const previewMode = !client;
+const networkConfig = {
+  networkPassphrase: Networks.TESTNET,
+  contractId: env.VITE_CONTRACT_ID || '',
+  rpcUrl: env.VITE_RPC_URL || 'https://soroban-testnet.stellar.org',
+};
+
+function liveRequestFor(request) {
+  if (!request) return request;
+  const live = typeof request.getLiveRequest === 'function' ? request.getLiveRequest() || {} : {};
+  const next = {...request, ...live};
+  delete next.getLiveRequest;
+  return next;
+}
 
 function isClaimable(market, position, now) {
   if (!position || position.claimed) return false;
@@ -57,10 +74,12 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const [activeFilter, setActiveFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [lastAction, setLastAction] = useState('');
+  const [transactionPreview, setTransactionPreview] = useState(null);
   const [now, setNow] = useState(Math.floor(Date.now() / 1000));
   const location = useLocation();
   const routerNavigate = useNavigate();
   const actionLock = useRef(false);
+  const previewSeq = useRef(0);
   const source = address || env.VITE_READ_ACCOUNT;
   const currentSource = useRef(source);
   currentSource.current = source;
@@ -84,14 +103,37 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     async function checkAutoConnect() {
       if (address) return;
       try {
-        const existing = await getExistingAddress();
-        if (!cancelled && existing) {
-          setAddress(existing);
+        const existing = await getExistingWalletState();
+        if (!cancelled && existing.address) {
+          setAddress(existing.address);
+          setObservedNetwork(existing.observed);
+          setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, existing.observed));
         }
       } catch {}
     }
     checkAutoConnect();
     return () => { cancelled = true; };
+  }, [address]);
+
+  // Observe live Freighter account/network changes while connected
+  useEffect(() => {
+    if (!address) return;
+    return watchWallet(({address: nextAddress, observed}) => {
+      if (nextAddress && nextAddress !== currentAddress.current) {
+        setAddress(nextAddress);
+        setPositions({});
+        setObservedNetwork(observed);
+        setSwitchRequest(createIdleSwitchRequest());
+        setMessage(
+          observed.supported
+            ? 'Freighter account changed. Observed network: Stellar Testnet.'
+            : `Freighter account changed in read-only mode. Observed: ${observed.label}. Switch Freighter to Stellar Testnet to enable writes.`,
+        );
+        return;
+      }
+      setObservedNetwork(observed);
+      setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, observed));
+    });
   }, [address]);
 
   async function refresh(isInitial = false) {
@@ -180,6 +222,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   async function send(method, args) {
     if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
     if (!address) throw new Error('Connect Freighter first');
+    if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
     await checkWallet(address);
     setMessage('Review the transaction in Freighter; awaiting confirmation…');
     const result = await client.write(address, signer(address), method, args);
@@ -194,15 +237,189 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     return result;
   }
 
+  function currentActionContext(request) {
+    const live = liveRequestFor(request);
+    const marketId = Number(live?.marketId);
+    return {
+      source: address,
+      now,
+      network: networkConfig,
+      market: live?.market ?? markets.find(item => Number(item.id) === marketId) ?? null,
+      position: Object.prototype.hasOwnProperty.call(live || {}, 'position')
+        ? live.position
+        : Object.prototype.hasOwnProperty.call(positions, marketId)
+          ? positions[marketId] ?? null
+          : null,
+    };
+  }
+
+  function invalidateTransactionPreview(code, message) {
+    setTransactionPreview(previous => previous ? {...previous, status: 'invalid', invalidReason: {code, message}, error: message} : previous);
+  }
+
+  async function openTransactionPreview(request) {
+    if (actionLock.current) return;
+    if (!client) {
+      setMessage('On-chain actions are unavailable in preview mode.');
+      return;
+    }
+    if (!address) {
+      setMessage('Connect Freighter first');
+      return;
+    }
+    const liveRequest = liveRequestFor(request);
+    let intent;
+    try {
+      intent = buildTransactionIntent(liveRequest, currentActionContext(liveRequest));
+    } catch (error) {
+      setMessage(error.message || 'This transaction cannot be prepared.');
+      return;
+    }
+    const previewId = ++previewSeq.current;
+    actionLock.current = true;
+    setBusy(true);
+    setMessage('');
+    setTransactionPreview({id: previewId, status: 'preparing', request, intent, prepared: null, error: '', invalidReason: null});
+    try {
+      await checkWallet(address);
+      if (previewSeq.current !== previewId) return;
+      const invocation = buildInvocation(intent);
+      const prepared = await client.previewTransaction(address, invocation.method, invocation.args);
+      if (previewSeq.current !== previewId) return;
+      const withFee = attachFeeEstimate(intent, prepared);
+      setTransactionPreview(previous => previous && previous.id === previewId ? {...previous, status: 'ready', intent: withFee, prepared} : previous);
+    } catch (error) {
+      if (previewSeq.current === previewId) {
+        setTransactionPreview(previous => previous && previous.id === previewId ? {...previous, status: 'error', error: error.message || 'Could not prepare the transaction preview.'} : previous);
+      }
+    } finally {
+      actionLock.current = false;
+      setBusy(false);
+    }
+  }
+
+  function closeTransactionPreview() {
+    previewSeq.current += 1;
+    setTransactionPreview(null);
+  }
+
+  function confirmTransactionPreview() {
+    const active = transactionPreview;
+    if (!active || active.status !== 'ready') {
+      setMessage('No prepared transaction is ready to confirm.');
+      return;
+    }
+    runAction(async () => {
+      if (previewSeq.current !== active.id) throw new Error('This preview is no longer current. Close it and start again.');
+      if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
+      if (!address) throw new Error('Connect Freighter first');
+      try {
+        await checkWallet(address);
+      } catch (error) {
+        const message = `${error.message || 'The wallet account or network changed.'} Close this preview and confirm a new transaction.`;
+        invalidateTransactionPreview('wallet_changed', message);
+        throw new Error(message);
+      }
+      if (previewSeq.current !== active.id) throw new Error('This preview was closed before confirmation.');
+      const liveRequest = liveRequestFor(active.request);
+      const validation = validateTransactionIntent(active.intent, {request: liveRequest, context: currentActionContext(liveRequest)});
+      if (!validation.valid) {
+        invalidateTransactionPreview(validation.code, validation.message);
+        throw new Error(validation.message);
+      }
+      setTransactionPreview(previous => previous && previous.id === active.id ? {...previous, error: ''} : previous);
+      setMessage('Review the transaction in Freighter; awaiting confirmation…');
+      let signedXdr;
+      try {
+        signedXdr = await client.signPreview(active.prepared, signer(address));
+      } catch (error) {
+        const message = error.message || 'Transaction signature declined';
+        if (/Wallet account changed|Switch Freighter to Stellar Testnet|signer changed|does not match the confirmed preview/i.test(message)) {
+          const invalidMessage = `${message} Close this preview and confirm a new transaction.`;
+          invalidateTransactionPreview('wallet_changed', invalidMessage);
+          throw new Error(invalidMessage);
+        }
+        setTransactionPreview(previous => previous && previous.id === active.id ? {...previous, error: message} : previous);
+        throw error;
+      }
+      let result;
+      try {
+        result = await client.writePrepared(signedXdr, active.prepared.hash);
+      } catch (error) {
+        const message = error.message || 'Transaction submission failed.';
+        setTransactionPreview(previous => previous && previous.id === active.id ? {...previous, status: 'error', error: message} : previous);
+        throw error;
+      }
+      setMessage(`Confirmed: ${result.hash}`);
+      try {
+        await reportActivity(address, active.intent.method, result.hash);
+      } catch {
+        setMessage(`Confirmed: ${result.hash}. Activity service unavailable; the transaction remains confirmed.`);
+      }
+      setLastAction(result.hash);
+      setTransactionPreview(null);
+      previewSeq.current += 1;
+      await refresh();
+      return result;
+    });
+  }
+
+  useEffect(() => {
+    if (!transactionPreview || transactionPreview.status !== 'ready') return;
+    const liveRequest = liveRequestFor(transactionPreview.request);
+    const validation = validateTransactionIntent(transactionPreview.intent, {request: liveRequest, context: currentActionContext(liveRequest)});
+    if (!validation.valid) {
+      setTransactionPreview(previous => previous && previous.id === transactionPreview.id
+        ? {...previous, status: 'invalid', invalidReason: {code: validation.code, message: validation.message}, error: validation.message}
+        : previous);
+    }
+  }, [transactionPreview?.id, transactionPreview?.status, address, markets, positions, source, now]);
+
+  useEffect(() => {
+    if (!transactionPreview || transactionPreview.status !== 'ready' || !address) return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      checkWallet(address).catch(error => {
+        if (stopped) return;
+        const message = `${error.message || 'The wallet account or network changed.'} Close this preview and confirm a new transaction.`;
+        setTransactionPreview(previous => previous && previous.id === transactionPreview.id
+          ? {...previous, status: 'invalid', invalidReason: {code: 'wallet_changed', message}, error: message}
+          : previous);
+      });
+    }, 2000);
+    return () => {stopped = true; clearInterval(timer);};
+  }, [transactionPreview?.id, transactionPreview?.status, address]);
+
   async function connectWallet() {
-    const wallet = await connect();
+    const {address: wallet, observed} = await connectWithNetwork();
     setAddress(wallet);
-    setMessage('Wallet connected to Stellar Testnet.');
+    setObservedNetwork(observed);
+    setSwitchRequest(previous => reconcileSwitchRequestWithObservation(previous, observed));
+    setMessage(
+      observed.supported
+        ? 'Wallet connected. Observed network: Stellar Testnet.'
+        : `Wallet connected in read-only mode. Observed: ${observed.label}. Switch Freighter to Test Net (Stellar Testnet) to enable writes.`,
+    );
+  }
+
+  async function checkFreighterNetwork() {
+    if (checkingNetwork) return;
+    setCheckingNetwork(true);
+    try {
+      const {observed, switchRequest: nextRequest} = await requestFreighterTestnetSwitch();
+      setObservedNetwork(observed);
+      setSwitchRequest(nextRequest);
+      setMessage(nextRequest.message);
+    } finally {
+      setCheckingNetwork(false);
+    }
   }
 
   async function disconnectWallet() {
     setAddress('');
     setPositions({});
+    setObservedNetwork(classifyNetworkDetails(null));
+    setSwitchRequest(createIdleSwitchRequest());
     setPositionCoverage({complete: true, hasGaps: false, extraCount: 0});
     await logoutActivity().catch(() => {});
     setMessage('Wallet disconnected.');
@@ -226,6 +443,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   async function createMarket({kind, category, question, asset, target, closes, description, imageFile}) {
     const prepared = prepareLegacyCreate({kind, category, question, asset, target, closes, description, hasArtwork: Boolean(imageFile)}, {now: Math.floor(Date.now() / 1000)});
     if (!address) throw new Error('Connect Freighter first');
+    if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
 
     let imageCid = '';
     if (imageFile) {
@@ -311,9 +529,9 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const activePage = location.pathname === '/markets/price' ? 'price' : location.pathname === '/markets/event' ? 'event' : location.pathname === '/positions' ? 'positions' : location.pathname === '/activity' ? 'activity' : location.pathname === '/review-queue' ? 'reviewQueue' : location.pathname === '/settings' ? 'settings' : location.pathname === '/profile' ? 'profile' : 'markets';
   const pagePaths = {markets: '/markets', price: '/markets/price', event: '/markets/event', positions: '/positions', activity: '/activity', reviewQueue: '/review-queue', settings: '/settings', profile: '/profile'};
   const navigate = page => routerNavigate(pagePaths[page] || '/markets');
-  const requestResolution = marketId => runAction(() => send('request', [sc.u32(marketId)]));
-  const claimPosition = marketId => runAction(() => send('claim', [sc.address(address), sc.u32(marketId)]));
-  const predict = (marketId, side, amount) => runAction(() => send('predict', [sc.address(address), sc.u32(marketId), sc.u32(side), sc.i128(parseAmount(amount))]));
+  const requestResolution = (marketId, context = {}) => openTransactionPreview({type: 'request', marketId, ...context});
+  const claimPosition = (marketId, context = {}) => openTransactionPreview({type: 'claim', marketId, ...context});
+  const predict = (marketId, side, amount, context = {}) => openTransactionPreview({type: 'predict', marketId, side, amount, ...context});
   const marketProps = {
     markets: matchingMarkets,
     positions,
@@ -331,40 +549,52 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   };
 
   return <div className="app-shell">
-    <Header address={address} busy={busy} previewMode={previewMode} search={search} onSearch={setSearch} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(value => !value)} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onLogin={onLogin} onLogout={logoutApp} authenticated={authenticated} authEnabled={privyEnabled && ready} onActivity={() => navigate('activity')} onCreate={() => setShowCreate(true)} notifications={notifications} onNavigate={navigate} />
+    <Header address={address} busy={busy} previewMode={previewMode} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} search={search} onSearch={setSearch} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(value => !value)} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onLogin={onLogin} onLogout={logoutApp} authenticated={authenticated} authEnabled={privyEnabled && ready} onActivity={() => navigate('activity')} onCreate={() => setShowCreate(true)} notifications={notifications} onNavigate={navigate} />
     <div className={`workspace${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
       <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} />
       <main className="main-content">
         {authenticated && !address && !promptDismissed && (
-          <div className="wallet-prompt-banner" role="region" aria-label="Connect wallet notice">
+          <div
+            className="wallet-prompt-banner"
+            role="region"
+            aria-labelledby="wallet-prompt-title"
+            onKeyDown={event => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                setPromptDismissed(true);
+                setMessage('Connect Freighter notice dismissed.');
+              }
+            }}
+          >
             <div className="wallet-prompt-content">
               <div className="wallet-prompt-icon"><PhosphorIcon name="wallet" size={20} /></div>
               <div className="wallet-prompt-text">
-                <strong>Connect Freighter to trade on Stellar</strong>
+                <h2 id="wallet-prompt-title">Connect Freighter to trade on Stellar</h2>
                 <p>You are signed in. Connect your Freighter extension wallet to place predictions and manage positions.</p>
               </div>
             </div>
             <div className="wallet-prompt-actions">
               <button className="button button-primary" disabled={busy} onClick={() => runAction(connectWallet)}>Connect Freighter</button>
-              <button className="button button-quiet" aria-label="Dismiss banner" onClick={() => setPromptDismissed(true)}>Dismiss</button>
+              <button className="button button-quiet" aria-label="Dismiss banner" onClick={() => {setPromptDismissed(true); setMessage('Connect Freighter notice dismissed.');}}>Dismiss</button>
             </div>
           </div>
         )}
-        {message && <p className="status-message" role="status">{message}</p>}
+        {message && <p className="status-message" role="status" aria-live="polite" aria-atomic="true">{message}</p>}
+        {location.pathname.startsWith('/markets') && <GuidanceChecklist key={address || 'anonymous'} address={address} />}
         <Routes>
           <Route path="/" element={<Navigate to="/markets" replace />} />
           <Route path="/markets" element={<><div className="page-heading"><div><p className="eyebrow">PREDICTION MARKETS</p><h1>Prediction markets</h1></div></div><MarketGrid {...marketProps} showLiveRow /></>} />
           <Route path="/markets/price" element={<><div className="page-heading"><div><p className="eyebrow">PRICE MARKETS</p><h1>Price markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Price')} /></>} />
           <Route path="/markets/event" element={<><div className="page-heading"><div><p className="eyebrow">EVENT MARKETS</p><h1>Event markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Event')} /></>} />
-          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} onConnect={() => runAction(connectWallet)} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
-          <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
-          <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
-          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} onConnect={() => runAction(connectWallet)} />} />
+          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
+          <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} writesBlocked={writesBlocked} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
+          <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
+          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authEnabled={privyEnabled && ready} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} />} />
           <Route path="/drafts/:draftId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/drafts/:draftId/revisions/:revisionId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/publication-intents/:intentId" element={<PublicationIntentPage now={now} />} />
           <Route path="/review-queue" element={<ReviewerQueuePage />} />
-          <Route path="/settings" element={<SettingsPage address={address} busy={busy} authenticated={authenticated} authEnabled={privyEnabled && ready} user={user} contractId={env.VITE_CONTRACT_ID} rpcUrl={env.VITE_RPC_URL || 'https://soroban-testnet.stellar.org'} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} />} />
+          <Route path="/settings" element={<SettingsPage address={address} busy={busy} authenticated={authenticated} authEnabled={privyEnabled && ready} user={user} contractId={env.VITE_CONTRACT_ID} rpcUrl={env.VITE_RPC_URL || 'https://soroban-testnet.stellar.org'} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} />} />
           <Route path="/how-to-use" element={<InfoPage page="how-to-use" />} />
           <Route path="/how-it-works" element={<InfoPage page="how-it-works" />} />
           <Route path="/terms" element={<InfoPage page="terms" />} />
@@ -377,5 +607,6 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       </main>
     </div>
     {showCreate && <CreateMarketModal address={address} isWalletCurrent={() => currentAddress.current === address} busy={busy} previewMode={previewMode} escrow={escrow} onClose={() => setShowCreate(false)} onCreate={(data, onError) => runAction(() => createMarket(data), onError)} />}
+    {transactionPreview && <TransactionPreviewDialog preview={transactionPreview} busy={busy} onClose={closeTransactionPreview} onConfirm={confirmTransactionPreview} />}
   </div>;
 }

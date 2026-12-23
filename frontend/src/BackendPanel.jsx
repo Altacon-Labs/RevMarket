@@ -1,10 +1,15 @@
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {ActivityEmptyState, ActivitySection} from './components/ActivitySection.jsx';
+import SessionOnboardingHelp from './components/SessionOnboardingHelp.jsx';
 import {PROFILE_LIFECYCLE_COPY} from './lib/activity-profile.mjs';
 import {useActivityProfile} from './lib/useActivityProfile.mjs';
 
-export default function BackendPanel({address, lastAction, onConnect}) {
+import NetworkGuidanceBanner from './components/NetworkGuidanceBanner.jsx';
+
+export default function BackendPanel({address, lastAction, networkGuidance = null, checkingNetwork = false, onCheckNetwork, onConnect}) {
   const {state, busy, load, signIn, signOut, deleteProfile} = useActivityProfile({address, lastAction});
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const writesBlocked = Boolean(address && !walletWritable);
   const statusLabel = state.status === 'checking'
     ? 'Checking backend…'
     : state.status === 'online'
@@ -17,15 +22,18 @@ export default function BackendPanel({address, lastAction, onConnect}) {
   } else if (state.status === 'offline') {
     emptyState = {icon: 'info', title: 'Activity service unavailable', description: state.message, action: {label: 'Retry', disabled: busy, onClick: load}};
   } else if (!address) {
-    emptyState = {icon: 'wallet', title: 'Connect a Stellar wallet', description: 'Connect Freighter to create a wallet-scoped activity profile.', action: {label: 'Connect Freighter', disabled: busy, onClick: onConnect}};
+    emptyState = {icon: 'wallet', title: 'Connect a Stellar wallet', description: 'Connect Freighter on Stellar Testnet to create a wallet-scoped activity profile.', action: {label: 'Connect Freighter', disabled: busy, onClick: onConnect}};
+  } else if (writesBlocked && !state.profile) {
+    emptyState = {icon: 'info', title: 'Activity sign-in paused (read-only mode)', description: networkGuidance.writeBlockedReason};
   } else if (!state.profile) {
-    emptyState = {icon: 'user', title: 'Activity profile not set up', description: 'Enable this optional off-chain profile with a separate message signature. Browsing and on-chain actions do not require this session or Privy sign-in.', action: {label: 'Enable activity profile', disabled: busy, onClick: signIn}};
+    emptyState = {icon: 'user', title: 'Activity profile not set up', description: 'Enable this optional off-chain profile with a separate message signature. Browsing and on-chain actions do not require this session or Privy sign-in.', action: {label: 'Enable activity profile', disabled: busy || writesBlocked, onClick: signIn}};
   } else if (state.items.length === 0) {
     emptyState = {icon: 'pulse', title: 'No reported actions yet', description: 'Market actions reported by this app will appear here.', action: {label: 'Refresh', disabled: busy, onClick: load}};
   }
 
   return <ActivitySection id="activity-profile-title" title="Activity profile" icon="wallet" status={statusLabel}>
     <p className="activity-section-copy">{PROFILE_LIFECYCLE_COPY.signatureNotice}</p>
+    <SessionOnboardingHelp feature="activity" />
     {state.message && state.status === 'online' && <p className="form-error" role="alert">{state.message}</p>}
     {state.profile && <div className="activity-actions">
       <button className="icon-button" type="button" title="Refresh activity" aria-label="Refresh activity" disabled={busy} onClick={load}><PhosphorIcon name="refresh" /></button>
