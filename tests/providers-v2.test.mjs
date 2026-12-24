@@ -84,6 +84,55 @@ async function binding(kind = 'price') {
   return {...fixture, observationWindow: window};
 }
 
+test('optional resolution deadline allows before, rejects at/after, and leaves omitted behavior unchanged', async () => {
+  const deadline = retrievedAt + 1;
+  const options = {binding: await binding(), adapters: [adapter], maxAgeSeconds: 60,
+    fetcher: fetchBody(payload), clock: () => retrievedAt,
+    decide: () => ({kind: 'price', outcome: 'yes', value: payload.price, sourceIds: [adapter.id]})};
+  const before = await collectEvidenceV2({...options, resolutionDeadline: deadline});
+  assert.deepEqual(before.bytes, (await collectEvidenceV2(options)).bytes);
+  for (const now of [deadline, deadline + 1]) {
+    let fetched = false;
+    await rejects(collectEvidenceV2({...options, resolutionDeadline: deadline, clock: () => now,
+      fetcher: async () => { fetched = true; }}), 'DEADLINE_REACHED');
+    assert.equal(fetched, false);
+  }
+  for (const resolutionDeadline of [null, 0, -1, 1.5, '1800000066', Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    await rejects(collectEvidenceV2({...options, resolutionDeadline}), 'INVALID_POLICY');
+  }
+  await rejects(collectEvidenceV2({...options, resolutionDeadline: deadline, clock: () => NaN}), 'INVALID_CLOCK');
+});
+
+test('slow providers and decisions cannot return late evidence packages', async () => {
+  const deadline = retrievedAt + 1;
+  let now = retrievedAt;
+  let decided = false;
+  const options = {binding: await binding(), adapters: [adapter], maxAgeSeconds: 60,
+    resolutionDeadline: deadline, fetcher: fetchBody(payload), clock: () => now,
+    decide: () => { decided = true; return {kind: 'price', outcome: 'yes', value: payload.price, sourceIds: [adapter.id]}; }};
+  await rejects(collectEvidenceV2({...options, fetcher: async () => ({ok: true, arrayBuffer: async () => {
+    await Promise.resolve(); now = deadline; return Buffer.from(JSON.stringify(payload));
+  }})}), 'DEADLINE_REACHED');
+  assert.equal(decided, false);
+  now = retrievedAt;
+  await rejects(collectEvidenceV2({...options, decide: async sources => {
+    await Promise.resolve(); now = deadline;
+    return {kind: 'price', outcome: 'yes', value: payload.price, sourceIds: sources.map(source => source.id)};
+  }}), 'DEADLINE_REACHED');
+});
+
+test('packaging and final clock checks reject deadline crossings after decision', async () => {
+  const deadline = retrievedAt + 1;
+  const options = {binding: await binding(), adapters: [adapter], maxAgeSeconds: 60,
+    resolutionDeadline: deadline, fetcher: fetchBody(payload),
+    decide: () => ({kind: 'price', outcome: 'yes', value: payload.price, sourceIds: [adapter.id]})};
+  // Clock order: admission, receipt, post-provider, decision, packaging, final return.
+  for (const crossing of [5, 6]) {
+    let calls = 0;
+    await rejects(collectEvidenceV2({...options, clock: () => ++calls >= crossing ? deadline : retrievedAt}), 'DEADLINE_REACHED');
+  }
+});
+
 test('collection persists provenance through canonical v2 bytes for price and event decisions', async () => {
   for (const kind of ['price', 'event']) {
     const value = kind === 'price' ? '10000000000' : {outcome: 1, confidence: 9000};

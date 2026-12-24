@@ -73,8 +73,18 @@ export async function fetchSourceV2({adapter, observationWindow, maxAgeSeconds, 
 }
 
 /** Collect, decide and encode a real canonical v2 package; does not submit settlement transactions. */
-export async function collectEvidenceV2({binding, adapters, decide, maxAgeSeconds, fetcher = fetch, clock = () => Math.floor(Date.now() / 1000)}) {
+export async function collectEvidenceV2({binding, adapters, decide, resolutionDeadline, maxAgeSeconds, fetcher = fetch, clock = () => Math.floor(Date.now() / 1000)}) {
   checkPolicy(binding?.observationWindow, maxAgeSeconds);
+  if (resolutionDeadline !== undefined && !positiveSecond(resolutionDeadline)) {
+    fail('INVALID_POLICY', 'resolutionDeadline must be positive integer Unix seconds');
+  }
+  const checkDeadline = now => {
+    if (resolutionDeadline === undefined) return;
+    const current = now === undefined ? clock() : now;
+    if (!positiveSecond(current)) fail('INVALID_CLOCK', 'Deadline clock must return positive integer Unix seconds');
+    if (current >= resolutionDeadline) fail('DEADLINE_REACHED', 'Evidence collection reached the resolution deadline; no settlement package may be submitted');
+  };
+  checkDeadline();
   if (!Array.isArray(adapters) || adapters.length === 0 || adapters.length > MAX_EVIDENCE_V2_SOURCES || typeof decide !== 'function') {
     fail('INVALID_ADAPTER', 'One to 32 adapters and a decision function are required');
   }
@@ -82,8 +92,14 @@ export async function collectEvidenceV2({binding, adapters, decide, maxAgeSecond
   if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length) fail('INVALID_ADAPTER', 'Source ids must be distinct');
   const sources = Object.freeze(await Promise.all(adapters.map(adapter => fetchSourceV2({adapter,
     observationWindow: binding.observationWindow, maxAgeSeconds, fetcher, clock}))));
+  checkDeadline();
   const decision = await decide(sources);
   const decidedAt = clock();
-  return encodeEvidenceV2({...binding, schema: 'revmarket.evidence.v2', version: 2, sources, decision,
-    timestamps: {observedAt: Math.max(...sources.map(source => source.observedAt)), decidedAt, packagedAt: clock()}});
+  checkDeadline(decidedAt);
+  const packagedAt = clock();
+  checkDeadline(packagedAt);
+  const encoded = encodeEvidenceV2({...binding, schema: 'revmarket.evidence.v2', version: 2, sources, decision,
+    timestamps: {observedAt: Math.max(...sources.map(source => source.observedAt)), decidedAt, packagedAt}});
+  checkDeadline();
+  return encoded;
 }
