@@ -20,7 +20,7 @@ export const EVIDENCE_V2_REQUIRED_FIELDS = Object.freeze([
 
 const MARKET_KEYS = ['closesAt', 'contractId', 'kind', 'marketId', 'question'];
 const OBSERVATION_WINDOW_KEYS = ['endAt', 'startAt'];
-const SOURCE_KEYS = ['id', 'observedAt', 'url', 'value'];
+const SOURCE_KEYS = ['adapterVersion', 'id', 'observedAt', 'responseDigest', 'retrievedAt', 'url', 'value'];
 const EVENT_SOURCE_VALUE_KEYS = ['confidence', 'outcome'];
 const PRICE_DECISION_KEYS = ['kind', 'outcome', 'sourceIds', 'value'];
 const EVENT_DECISION_KEYS = ['confidence', 'kind', 'outcome', 'sourceIds'];
@@ -293,6 +293,15 @@ function normalizeSources(input, marketKind, window) {
     if (observedAt < window.startAt || observedAt > window.endAt) {
       fail('INVALID_WINDOW', `${label}.observedAt must fall within observationWindow [${window.startAt}, ${window.endAt}]`);
     }
+    const retrievedAt = assertPositiveUnixSeconds(item.retrievedAt, `${label}.retrievedAt`);
+    if (retrievedAt < observedAt) {
+      fail('INVALID_WINDOW', `${label}.retrievedAt must be greater than or equal to observedAt`);
+    }
+    const adapterVersion = assertWellFormedString(item.adapterVersion, `${label}.adapterVersion`, {maxLength: 128});
+    const responseDigest = assertWellFormedString(item.responseDigest, `${label}.responseDigest`, {minLength: 64, maxLength: 64});
+    if (!HEX64.test(responseDigest)) {
+      fail('INVALID_FIELD', `${label}.responseDigest must be exactly 64 lowercase hexadecimal characters`);
+    }
     let value;
     if (marketKind === 'price') {
       value = validateDecimalString(item.value, `${label}.value`, {allowZeroAndNegative: false});
@@ -302,7 +311,7 @@ function normalizeSources(input, marketKind, window) {
       const confidence = assertSafeInteger(item.value.confidence, `${label}.value.confidence`, {min: 0, max: 10000});
       value = {confidence, outcome};
     }
-    normalized.push({id, observedAt, url, value});
+    normalized.push({adapterVersion, id, observedAt, responseDigest, retrievedAt, url, value});
   }
   normalized.sort((a, b) => codeUnitCompare(a.id, b.id));
   return {sources: normalized, sourceIds: seenIds};
@@ -421,6 +430,9 @@ export function normalizeEvidenceV2(input) {
   const {sources, sourceIds} = normalizeSources(input.sources, market.kind, observationWindow);
   const decision = normalizeDecision(input.decision, market.kind, sourceIds);
   const timestamps = normalizeTimestamps(input.timestamps, observationWindow);
+  if (sources.some(source => source.retrievedAt > timestamps.decidedAt)) {
+    fail('INVALID_WINDOW', 'timestamps.decidedAt must be greater than or equal to every source retrievedAt');
+  }
 
   return {
     decision,

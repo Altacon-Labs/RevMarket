@@ -180,59 +180,50 @@ test('empty market detail keeps the empty pool state instead of inventing a 50 p
   assert.doesNotMatch(html, /50\.00%/);
 });
 
-test('SettlementEvidence renders available, locally-verifiable, mismatched, and not-published states separately from outcome', async t => {
-  const server = await createServer({
-    root: frontendRoot,
-    logLevel: 'silent',
-    appType: 'custom',
-    server: {middlewareMode: true},
-  });
+test('verifier help explains byte commitment, binding, provenance, and factual correctness without wallet or login', async t => {
+  const server = await createServer({root: frontendRoot, logLevel: 'silent', appType: 'custom', server: {middlewareMode: true}});
   t.after(() => server.close());
+  const {default: MarketDetailPage} = await server.ssrLoadModule('/src/components/MarketDetailPage.jsx');
+  const {default: InfoPage} = await server.ssrLoadModule('/src/components/InfoPage.jsx');
 
-  const {default: SettlementEvidence} = await server.ssrLoadModule('/src/components/SettlementEvidence.jsx');
+  // Unauthenticated, no wallet: settled v1 market.
+  const settledHtml = renderToStaticMarkup(React.createElement(MemoryRouter,
+    {initialEntries: [{pathname: '/event/help-v1', hash: '#996'}]},
+    React.createElement(MarketDetailPage, {
+      markets: [settledMarket()], positions: {}, address: null, authenticated: false,
+      now: 1793204800, contractId: FIXTURE_CONTRACT,
+    })));
+  assert.match(settledHtml, /data-testid="evidence-verifier-help"/);
+  assert.match(settledHtml, /data-testid="evidence-help-digest-integrity"/);
+  assert.match(settledHtml, /data-testid="evidence-help-market-rules-binding"/);
+  assert.match(settledHtml, /data-testid="evidence-help-provenance"/);
+  assert.match(settledHtml, /data-testid="evidence-help-factual-correctness"/);
+  assert.match(settledHtml, /proves byte commitment only/i);
+  assert.match(settledHtml, /without connecting a wallet or signing in to the backend/i);
 
-  const availableHtml = renderToStaticMarkup(
-    React.createElement(SettlementEvidence, {
-      market: settledMarket(),
-      contractId: FIXTURE_CONTRACT,
-    }),
-  );
-  assert.match(availableHtml, /data-testid="evidence-status"/);
-  assert.match(availableHtml, /data-evidence-state="available"/);
-  assert.match(availableHtml, /Evidence verification status \(separate from outcome\)/);
-  assert.match(availableHtml, /Market #996/);
-  assert.match(availableHtml, /Not verified by digest/);
+  // Also available on pending markets with missing digest and no wallet/login.
+  const pendingMarket = {
+    ...settledMarket(),
+    id: 998,
+    status: 0,
+    outcome: 0,
+    confidence: 0,
+    evidence: new Uint8Array(32),
+  };
+  const pendingHtml = renderToStaticMarkup(React.createElement(MemoryRouter,
+    {initialEntries: [{pathname: '/event/help-pending', hash: '#998'}]},
+    React.createElement(MarketDetailPage, {
+      markets: [pendingMarket], positions: {}, address: null, authenticated: false,
+      now: 1793200000, contractId: FIXTURE_CONTRACT,
+    })));
+  assert.match(pendingHtml, /data-testid="evidence-verifier-help"/);
+  assert.match(pendingHtml, /proves byte commitment only/i);
 
-  const verifiedHtml = renderToStaticMarkup(
-    React.createElement(SettlementEvidence, {
-      market: settledMarket(),
-      contractId: FIXTURE_CONTRACT,
-      initialVerificationResult: {status: 'ok', digest: FIXTURE_DIGEST, bytes: 713, closesAt: 1793201196, observations: []},
-    }),
-  );
-  assert.match(verifiedHtml, /data-evidence-state="locally-verifiable"/);
-  assert.match(verifiedHtml, /Locally verifiable/);
-  assert.match(verifiedHtml, /bound/);
-  assert.match(verifiedHtml, /Not verified by digest/);
-
-  const mismatchedHtml = renderToStaticMarkup(
-    React.createElement(SettlementEvidence, {
-      market: settledMarket(),
-      contractId: FIXTURE_CONTRACT,
-      initialVerificationResult: {status: 'integrity', expected: FIXTURE_DIGEST, actual: 'a'.repeat(64)},
-    }),
-  );
-  assert.match(mismatchedHtml, /data-evidence-state="mismatched"/);
-  assert.match(mismatchedHtml, /Mismatched/);
-
-  const missingHtml = renderToStaticMarkup(
-    React.createElement(SettlementEvidence, {
-      market: {...settledMarket(), evidence: null},
-      contractId: FIXTURE_CONTRACT,
-      initialVerificationResult: {status: 'ok', digest: FIXTURE_DIGEST},
-    }),
-  );
-  assert.match(missingHtml, /data-evidence-state="not-published"/);
-  assert.match(missingHtml, /Not published/);
-  assert.doesNotMatch(missingHtml, /data-evidence-state="locally-verifiable"/);
+  // Public how-it-works page also exposes the same explanation without auth.
+  const infoHtml = renderToStaticMarkup(React.createElement(MemoryRouter,
+    {initialEntries: ['/how-it-works']},
+    React.createElement(InfoPage, {page: 'how-it-works'})));
+  assert.match(infoHtml, /Evidence verification/);
+  assert.match(infoHtml, /proves byte commitment only/i);
+  assert.match(infoHtml, /without connecting a wallet or signing in to the backend/i);
 });
