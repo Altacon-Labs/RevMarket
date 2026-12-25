@@ -16,6 +16,7 @@ const reasonCodes=new Set([
   'evidence_missing',
   'evidence_mismatch',
   'evidence_recovery_failed',
+  'sources_need_review',
 ]);
 export function boundedReasonCode(value,fallback='request_failed'){return reasonCodes.has(value)?value:fallback;}
 export function correlationId(value){return typeof value==='string'&&/^[a-zA-Z0-9._-]{1,80}$/.test(value)?value:randomUUID();}
