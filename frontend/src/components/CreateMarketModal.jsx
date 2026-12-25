@@ -1052,7 +1052,8 @@ export default function CreateMarketModal({
                 <button
                   type="button"
                   className="button button-secondary"
-                  disabled={aiLoading || busy || !resolvedCollateral.available || !draftIsEditable}
+                  aria-busy={aiLoading}
+                  disabled={aiLoading || busy || writesBlocked || !address || !resolvedCollateral.available || !draftIsEditable}
                   onClick={() => handleAiAssist()}
                   style={{whiteSpace: 'nowrap'}}
                 >
@@ -1085,6 +1086,12 @@ export default function CreateMarketModal({
                 </div>
               </div>
             )}
+            <AiAssistStatus
+              state={aiError?.code || (aiLoading ? 'busy' : null)}
+              message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
+              onRetry={() => handleAiAssist()}
+              retryDisabled={aiLoading || busy}
+            />
             <AiSuggestionDiff
               aiResult={aiSuggestions}
               savedRevision={savedRevision}

@@ -264,9 +264,41 @@ export default function MarketDetailPage({
 
   return (
     <div className="market-detail-page">
-      <Link className="back-link" to="/markets">
+      <Link className="back-link" to="/markets" state={isModeratedHidden ? {listingExit: {marketId: market.id, reason: activeModeration.reason}} : null}>
         <PhosphorIcon name="arrowLeft" size={14} /> All markets
       </Link>
+      {isModeratedHidden && (
+        <section
+          role="region"
+          aria-labelledby="moderation-notice-title"
+          data-testid="listing-moderation-notice"
+          className="form-note"
+          style={{
+            display: 'grid',
+            gap: '6px',
+            padding: '12px 14px',
+            marginBottom: '16px',
+            border: '1px solid #f5a623',
+            borderRadius: '10px',
+            background: 'rgba(245, 166, 35, 0.08)',
+          }}
+        >
+          <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap'}}>
+            <strong id="moderation-notice-title" style={{color: '#ffd180'}}>
+              Hidden from discovery (moderation)
+            </strong>
+            <Link className="button button-secondary" to="/markets" state={{listingExit: {marketId: market.id, reason: activeModeration.reason}}}>Exit to markets</Link>
+          </div>
+          <p className="form-note" style={{margin: 0}}>
+            <strong>Reason:</strong> {activeModeration.reason}
+          </p>
+          <p className="form-note" style={{margin: 0}}>
+            {WITHDRAWAL_VS_MODERATION_COPY.moderationSummary} {WITHDRAWAL_VS_MODERATION_COPY.claimsUnaffected}
+          </p>
+        </section>
+      )}
+      {moderationEnabled && moderationReady && isListingAdmin && <ListingModerationControls key={market.id} marketId={market.id} contractId={contractId} hidden={isModeratedHidden} onChanged={onModerationChanged} />}
+      {moderationEnabled && !moderationReady && <p role="status" className="status-message">Listing moderation status is unavailable. Direct market access remains available.</p>}
       <header className="detail-heading">
         <div className="detail-title-group">
           <MarketAvatar market={market} size="large" />

@@ -5,7 +5,7 @@ import {formatAmount} from '../../shared/amount.mjs';
 import {connect, checkWallet, signer, getExistingWalletState, connectWithNetwork, watchWallet, requestFreighterTestnetSwitch} from './lib/wallet.mjs';
 import {classifyNetworkDetails, createIdleSwitchRequest, reconcileSwitchRequestWithObservation, buildNetworkGuidance} from './lib/wallet-network.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
-import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
+import {api, clearActivitySession, getCurrentSession, listModeratedListings, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
 import {createdMarketId, describeEscrow, prepareLegacyCreate, withLegacyArtwork} from './lib/legacy-create.mjs';
 import {attachFeeEstimate, buildInvocation, buildTransactionIntent, validateTransactionIntent} from './lib/transaction-intent.mjs';
@@ -95,8 +95,37 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   currentAddress.current = address;
   const [promptDismissed, setPromptDismissed] = useState(false);
   const [activitySession, setActivitySession] = useState(null);
+  const [moderations, setModerations] = useState(null);
+  const [moderationError, setModerationError] = useState('');
+  const [moderationRefresh, setModerationRefresh] = useState(0);
+  const moderationEnabled = !previewMode && Boolean(networkConfig.contractId);
+  function refreshModeration() {
+    setModerations(null);
+    setModerationError('');
+    setModerationRefresh(value => value + 1);
+  }
   const [positionCoverage, setPositionCoverage] = useState({complete: true, hasGaps: false, extraCount: 0});
   const [tourOpen, setTourOpen] = useState(() => !isTourSeen());
+
+  useEffect(() => {
+    if (!moderationEnabled) return;
+    let active = true;
+    let sequence = 0;
+    const controller = new AbortController();
+    async function load() {
+      const current = ++sequence;
+      try {
+        const rows = await listModeratedListings({contractId: networkConfig.contractId, signal: controller.signal});
+        if (active && current === sequence) {setModerations(rows); setModerationError('');}
+      } catch (error) {
+        if (active && current === sequence) {setModerations(null); setModerationError(error.message || 'Listing moderation unavailable.');}
+      }
+    }
+    load();
+    const timer = setInterval(load, 30000);
+    window.addEventListener('focus', load);
+    return () => {active = false; controller.abort(); clearInterval(timer); window.removeEventListener('focus', load);};
+  }, [moderationEnabled, moderationRefresh]);
 
   useEffect(() => {
     let active = true;
@@ -529,7 +558,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   }, [sidebarCollapsed]);
 
   const normalizedSearch = search.trim().toLowerCase();
-  const matchingMarkets = markets
+  const {visibleMarkets: discoveryMarkets} = partitionDiscoveryMarkets(moderationEnabled && !moderations ? [] : markets, moderations || []);
+  const matchingMarkets = discoveryMarkets
     .filter(market => !normalizedSearch || market.question.toLowerCase().includes(normalizedSearch))
     .filter(market => activeFilter === 'all' || (activeFilter === 'price' && market.kind === 'Price') || (activeFilter === 'event' && market.kind === 'Event'));
   const positionRows = markets.filter(market => positions[market.id] && BigInt(positions[market.id].amount) > 0n).map(market => ({
@@ -546,9 +576,9 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     {label: 'Settled wins', value: positionRows.filter(row => row.market.status === 2 && row.position.side === row.market.outcome).length, detail: 'In loaded positions', icon: 'target'},
   ];
   const counts = {
-    markets: markets.length,
-    price: markets.filter(market => market.kind === 'Price').length,
-    event: markets.filter(market => market.kind === 'Event').length,
+    markets: discoveryMarkets.length,
+    price: discoveryMarkets.filter(market => market.kind === 'Price').length,
+    event: discoveryMarkets.filter(market => market.kind === 'Event').length,
     positions: Object.values(positions).filter(position => position && BigInt(position.amount) > 0n).length,
   };
   const visiblePositionRows = positionRows.filter(row => !normalizedSearch || row.market.question.toLowerCase().includes(normalizedSearch));
@@ -612,6 +642,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
           </div>
         )}
         {message && <p className="status-message" role="status" aria-live="polite" aria-atomic="true">{message}</p>}
+        {location.pathname.startsWith('/markets') && location.state?.listingExit && <section className="workspace-panel" role="status"><p>Market #{location.state.listingExit.marketId} was hidden from discovery. Reason: {location.state.listingExit.reason}</p><button className="button button-secondary" onClick={() => routerNavigate(location.pathname, {replace: true, state: null})}>Dismiss</button></section>}
+        {location.pathname.startsWith('/markets') && moderationEnabled && moderationError && <section className="workspace-panel" role="alert"><p>Discovery is unavailable until moderation can be checked. Direct links and positions remain available. {moderationError}</p><button className="button button-secondary" onClick={refreshModeration}>Retry</button></section>}
         {location.pathname.startsWith('/markets') && <GuidanceChecklist key={address || 'anonymous'} address={address} />}
         <Routes>
           <Route path="/" element={<Navigate to="/markets" replace />} />
