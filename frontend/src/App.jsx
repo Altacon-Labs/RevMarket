@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from 'react';
 import {Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
 import {createClient, Networks, normalizeMarket, sc} from '../../shared/stellar.mjs';
 import {formatAmount} from '../../shared/amount.mjs';
-import {connect, checkWallet, signer, getExistingAddress} from './lib/wallet.mjs';
+import {connect, checkWallet, signer, getExistingWalletState, connectWithNetwork, watchWallet, requestFreighterTestnetSwitch} from './lib/wallet.mjs';
+import {classifyNetworkDetails, createIdleSwitchRequest, reconcileSwitchRequestWithObservation, buildNetworkGuidance} from './lib/wallet-network.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
@@ -61,6 +62,12 @@ function isClaimable(market, position, now) {
 
 export default function App({privyEnabled = false, ready = false, authenticated = false, user = null, onLogin, onLogout}) {
   const [address, setAddress] = useState('');
+  const [observedNetwork, setObservedNetwork] = useState(() => classifyNetworkDetails(null));
+  const [switchRequest, setSwitchRequest] = useState(createIdleSwitchRequest);
+  const [checkingNetwork, setCheckingNetwork] = useState(false);
+  const networkGuidance = buildNetworkGuidance({address, observed: observedNetwork, switchRequest});
+  const walletWritable = networkGuidance.writesAllowed;
+  const writesBlocked = Boolean(address && !walletWritable);
   const [markets, setMarkets] = useState([]);
   const [positions, setPositions] = useState({});
   const [busy, setBusy] = useState(false);
@@ -97,7 +104,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     return () => {active = false;};
   }, [address]);
 
-  // Auto-connect Freighter for returning users who already authorized this origin
+  // Discover an existing Freighter connection without prompting for access.
   useEffect(() => {
     let cancelled = false;
     async function checkAutoConnect() {
@@ -111,7 +118,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
         }
       } catch {}
     }
-    checkAutoConnect();
+    restoreWallet().catch(() => {});
     return () => { cancelled = true; };
   }, [address]);
 
@@ -219,7 +226,26 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     }
   }
 
-  async function send(method, args) {
+  async function refreshMarket(marketId) {
+    if (!client || !source) return;
+    try {
+      const updatedMarket = {id: marketId, ...normalizeMarket(await client.read(source, 'get_market', [sc.u32(marketId)]))};
+      setMarkets(prev => {
+        const exists = prev.some(m => Number(m.id) === marketId);
+        return exists
+          ? prev.map(m => Number(m.id) === marketId ? updatedMarket : m)
+          : [updatedMarket, ...prev];
+      });
+      if (address) {
+        const updatedPosition = await client.read(source, 'get_position', [sc.u32(marketId), sc.address(address)]);
+        setPositions(prev => ({...prev, [marketId]: updatedPosition}));
+      }
+    } catch {
+      // best-effort; full refresh will catch it
+    }
+  }
+
+  async function send(method, args, marketId = null) {
     if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
     if (!address) throw new Error('Connect Freighter first');
     if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
@@ -233,6 +259,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       setMessage(`Confirmed: ${result.hash}. Activity service unavailable; the transaction remains confirmed.`);
     }
     setLastAction(result.hash);
+    // Always refresh the specific market immediately so direct-link and out-of-50 markets update
+    if (marketId !== null) await refreshMarket(marketId);
     await refresh();
     return result;
   }
@@ -416,6 +444,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   }
 
   async function disconnectWallet() {
+    ++walletRequest.current;
+    setWalletOptIn(false);
     setAddress('');
     setPositions({});
     setObservedNetwork(classifyNetworkDetails(null));
@@ -586,10 +616,10 @@ export default function App({privyEnabled = false, ready = false, authenticated 
           <Route path="/markets" element={<><div className="page-heading"><div><p className="eyebrow">PREDICTION MARKETS</p><h1>Prediction markets</h1></div></div><MarketGrid {...marketProps} showLiveRow /></>} />
           <Route path="/markets/price" element={<><div className="page-heading"><div><p className="eyebrow">PRICE MARKETS</p><h1>Price markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Price')} /></>} />
           <Route path="/markets/event" element={<><div className="page-heading"><div><p className="eyebrow">EVENT MARKETS</p><h1>Event markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Event')} /></>} />
-          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} authenticated={authenticated} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} onLogin={onLogin} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
+          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
           <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} writesBlocked={writesBlocked} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
           <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
-          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authenticated={authenticated} authEnabled={privyEnabled && ready} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onConnect={() => runAction(connectWallet)} />} />
+          <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authEnabled={privyEnabled && ready} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} />} />
           <Route path="/drafts/:draftId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/drafts/:draftId/revisions/:revisionId/publish" element={<PublicationIntentPage now={now} />} />
           <Route path="/publication-intents/:intentId" element={<PublicationIntentPage now={now} />} />

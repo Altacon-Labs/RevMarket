@@ -98,7 +98,7 @@ export async function pollDueMarkets({
         // Pending/unknown results are polled with backoff; processMarket reconciles W14 first.
         const nextAttemptAt = store.defer(network, contract, job.market, {
           now: now(),
-          error: result === 'unknown' ? 'transaction status unknown' : result === 'pending' ? 'transaction pending' : '',
+          error: result === 'unknown' ? 'transaction status unknown' : result === 'pending' ? 'transaction pending' : result === 'review' ? 'sources need review' : '',
         });
         onAttempt({
           event: 'worker_attempt_retry',

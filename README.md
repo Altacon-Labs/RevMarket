@@ -11,6 +11,7 @@ This repository is intended for local development, contributor review, and verif
 - [Issue drafts](docs/issues/README.md)
 - [Deployment guide](docs/DEPLOYMENT.md)
 - [Verification notes](docs/VERIFICATION.md)
+- [Evidence user guide](docs/EVIDENCE_USER_GUIDE.md)
 - [Limitations](docs/LIMITATIONS.md)
 - [License](LICENSE)
 - [Attribution](NOTICE.md)

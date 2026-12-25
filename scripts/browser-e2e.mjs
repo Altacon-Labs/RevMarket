@@ -12,6 +12,7 @@ import {openStore} from '../backend/store.mjs';
 import {createMarketEventIngestor} from '../backend/indexer.mjs';
 import {DEFAULT_VERIFIED_ACTIVITY_CONTRACT_ID} from '../backend/verified-activity.mjs';
 import {sc} from '../shared/stellar.mjs';
+import {testOnboarding} from './browser-onboarding.mjs';
 
 const origin = 'http://127.0.0.1:5173';
 const admin = Keypair.random();
@@ -152,6 +153,7 @@ try {
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   });
+  await testOnboarding(browser, origin);
   const context = await browser.newContext();
   const page = await context.newPage();
   page.setDefaultTimeout(Number(process.env.BROWSER_TIMEOUT_MS) || 30_000);
@@ -241,12 +243,12 @@ try {
         async getNetworkDetails() { return {networkPassphrase: this.networkPassphrase}; },
         async isConnected() { return this.connected; },
         async isAllowed() { return this.connected; },
-        async signMessage(message, {address}) {
-          const wallet = window.__REVMARKET_E2E__.wallet;
+        async signMessage() {
+          const wallet = state.wallet;
           wallet.calls.signMessage++;
-          const signedMessage = wallet.pendingSignatures[address];
+          const signedMessage = wallet.pendingSignatures[wallet.address];
           if (!signedMessage) return {error: 'No deterministic signature was prepared'};
-          return {signedMessage, signerAddress: address};
+          return {signedMessage, signerAddress: wallet.address};
         },
         async signTransaction(xdr) {
           this.calls.signTransaction++;
@@ -333,7 +335,7 @@ try {
   await publicMarket.waitFor();
   await publicMarket.click();
   await page.getByRole('heading', {name: 'Will browser fixture market settle YES?'}).waitFor();
-  await page.getByRole('button', {name: 'Sign in', exact: true}).waitFor();
+  await page.getByRole('button', {name: 'Sign in (optional)', exact: true}).waitFor();
   const browsingActivity = await page.evaluate(() => ({
     appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
     ...window.__REVMARKET_E2E__.wallet.calls,
@@ -577,7 +579,10 @@ try {
   await page.locator('.form-error').waitFor();
 
   console.log('Browser fixture scenarios passed: anonymous public browse and Freighter success/denial/missing-extension/wrong-network outcomes; Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
-  }
+} catch (error) {
+  console.error(`Frontend server output:\n${frontend.output()}`);
+  console.error(`Backend server output:\n${backend.output()}`);
+  throw error;
 } finally {
   if (browser) await browser.close();
   for (const child of children.reverse()) {

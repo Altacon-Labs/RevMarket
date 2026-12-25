@@ -246,6 +246,7 @@ export default function CreateMarketModal({
   const [selectedDraftId, setSelectedDraftId] = useState(readLastDraftId);
   const [draftsNotice, setDraftsNotice] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
   const [selectedCollateral, setSelectedCollateral] = useState(() => config.initialCollateral);
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
   const [rulesDigest, setRulesDigest] = useState(null);
@@ -301,6 +302,8 @@ export default function CreateMarketModal({
     setCategory(config.initialDraft?.category || 'Crypto');
     setSelectedCollateral(initialCollateral);
     setSavedRevision(config.initialDraft || null);
+    setRulesDigest(null);
+    setRulesDigestError('');
     setSavedDraft(config.initialDraft ? {
       ...config.initialDraft,
       draftId: config.initialDraft.id ?? config.initialDraft.draftId,
@@ -434,6 +437,7 @@ export default function CreateMarketModal({
     origin: 'manual',
   };
   const draftAvailability = getDraftActionAvailability(savedDraft?.status);
+  const draftIsEditable = draftAvailability.canSave;
   const {payload: draftPayload} = buildDraftPayload(draftValues, {
     collateral: selectedCollateral,
   });
@@ -445,6 +449,44 @@ export default function CreateMarketModal({
     collateral: selectedCollateral,
     revisionNumber: savedRevision?.revisionNumber || 1,
   };
+
+  // Build the draft body from the current form state.
+  function buildDraftData() {
+    const tradingCloseMs = closes ? new Date(closes).getTime() : 0;
+    const tradingClose = tradingCloseMs > 0 ? Math.floor(tradingCloseMs / 1000) : Math.floor(Date.now() / 1000) + 86400 * 7;
+    const sourceList = String(draftForm.sources || '')
+      .split('\n')
+      .map(s => s.trim())
+      .filter(Boolean);
+    const metadata = {
+      ...((savedRevision?.metadata && typeof savedRevision.metadata === 'object') ? savedRevision.metadata : {}),
+      ...((draftForm.metadata && typeof draftForm.metadata === 'object') ? draftForm.metadata : {}),
+      kind,
+      description: (draftForm.description || '').trim(),
+    };
+    return {
+      question: question.trim(),
+      category,
+      tradingClose,
+      yesRule: String(draftForm.yesRule || '').trim(),
+      noRule: String(draftForm.noRule || '').trim(),
+      equalityRule: String(draftForm.equalityRule || '').trim(),
+      sources: sourceList,
+      fallbackRule: String(draftForm.fallbackRule || '').trim(),
+      unavailableDataRule: String(draftForm.unavailableDataRule || '').trim(),
+      collateral: selectedCollateral,
+      metadata,
+    };
+  }
+
+  // ---- Manual save (no AI) ----
+  async function handleSaveOverConflict() {
+    if (revisionConflict) await persistDraft(revisionConflict.currentRevisionId);
+  }
+
+  async function handleReloadFromServer() {
+    if (savedDraft) await openSavedDraft(savedDraft.draftId);
+  }
 
   async function handleAiAssist(overwriteRevisionId) {
     if (draftAction.current || recoveryPending.current || sessionRequired.current || writesBlocked) return;
@@ -726,8 +768,7 @@ export default function CreateMarketModal({
     });
   }
 
-  async function persistDraft(current, expectedRevisionId = savedDraft?.revisionId) {
-    const identity = identityVersion.current;
+  async function persistDraft(expectedRevisionOverride) {
     const localErrors = validateDraftSave(draftValues);
     if (!question.trim()) localErrors.question = 'Question is required before saving.';
     if (Object.keys(localErrors).some(key => localErrors[key])) {
@@ -757,7 +798,7 @@ export default function CreateMarketModal({
       } else {
         const updated = await updateDraft(savedDraft.draftId, payload, {
           ...collateralOptions,
-          expectedRevisionId,
+          expectedRevisionId: Number.isSafeInteger(expectedRevisionOverride) ? expectedRevisionOverride : savedDraft.revisionId,
         });
         next = {
           ...savedDraft,
@@ -870,6 +911,7 @@ export default function CreateMarketModal({
     event.preventDefault();
     setError('');
     setUploadFailed(false);
+    if (writesBlocked) {setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet.'); return;}
     if (writesBlocked) {
       setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet before creating a market.');
       return;
@@ -940,92 +982,127 @@ export default function CreateMarketModal({
         </button>}
       </section>}
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
-        <div className="form-row">
-          <label>Market type
-            <select value={kind} onChange={event => setKind(event.target.value)}>
-              <option value="event">Event</option>
-              <option value="price">Price</option>
-            </select>
-          </label>
-          <label>Category
-            <select name="category" value={category} onChange={event => setCategory(event.target.value)}>
-              <option value="Crypto">Crypto</option>
-              <option value="Sports">Sports</option>
-              <option value="Food & Dining">Food & Dining</option>
-              <option value="Politics">Politics</option>
-              <option value="Tech & Science">Tech & Science</option>
-              <option value="Culture & Entertainment">Culture & Entertainment</option>
-              <option value="General">General</option>
-            </select>
-          </label>
-        </div>
-        <div>
-          <label>
-            <span>
-              Proposal collateral (draft review only)
-              {fixtureMode && <span className="field-optional">Testnet synthetic fixtures enabled</span>}
-            </span>
-            <select
-              name="collateral"
-              aria-label="Collateral asset"
-              value={selectedCollateral}
-              onChange={event => {
-                setSelectedCollateral(event.target.value);
-                setError('');
+          <div className="form-row">
+            <label>Market type
+              <select value={kind} disabled={!draftIsEditable} onChange={event => { setKind(event.target.value); setDraftSaved(false); }}>
+                <option value="event">Event</option>
+                <option value="price">Price</option>
+              </select>
+            </label>
+            <label>Category
+              <select name="category" value={category} disabled={!draftIsEditable} onChange={e => { setCategory(e.target.value); setDraftSaved(false); }}>
+                <option value="Crypto">Crypto</option>
+                <option value="Sports">Sports</option>
+                <option value="Food & Dining">Food &amp; Dining</option>
+                <option value="Politics">Politics</option>
+                <option value="Tech & Science">Tech &amp; Science</option>
+                <option value="Culture & Entertainment">Culture &amp; Entertainment</option>
+                <option value="General">General</option>
+              </select>
+            </label>
+          </div>
+          <div>
+            <label>
+              <span>
+                Collateral asset (Stellar Testnet)
+                {fixtureMode && <span className="field-optional">Testnet synthetic fixtures enabled</span>}
+              </span>
+              <select
+                name="collateral"
+                aria-label="Collateral asset"
+                value={selectedCollateral}
+                disabled={!draftIsEditable}
+                onChange={event => {
+                  setSelectedCollateral(event.target.value);
+                  setError('');
+                  setDraftSaved(false);
+                }}
+              >
+                {(!resolvedCollateral.available || resolvedCollateral.legacy) && (
+                  <option value={selectedCollateral}>
+                    {resolvedCollateral.optionLabel}
+                  </option>
+                )}
+                {catalog.map(entry => (
+                  <option key={entry.contractId} value={entry.contractId}>
+                    {entry.optionLabel}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {duplicateCodesInCatalog.size > 0 && (
+              <p className="form-note" style={{marginTop: '6px', lineHeight: '18px'}}>
+                Multiple Testnet assets share the code <strong>{[...duplicateCodesInCatalog].join(', ')}</strong>. Verify the exact SEP-11 issuer G-address and derived Stellar Asset Contract C-address below.
+              </p>
+            )}
+          </div>
+          {kind === 'event' && <div>
+            <label>Question
+              <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
+                <input
+                  name="question"
+                  value={question}
+                  disabled={!draftIsEditable}
+                  onChange={e => { setQuestion(e.target.value); setDraftSaved(false); }}
+                  required
+                  maxLength="512"
+                  placeholder="Use a precise, verifiable yes/no question"
+                  style={{flex: 1}}
+                />
+                <button
+                  type="button"
+                  className="button button-secondary"
+                  disabled={aiLoading || busy || !resolvedCollateral.available || !draftIsEditable}
+                  onClick={() => handleAiAssist()}
+                  style={{whiteSpace: 'nowrap'}}
+                >
+                  {aiLoading ? 'Analyzing…' : 'Improve with AI'}
+                </button>
+              </div>
+            </label>
+            {revisionConflict && (
+              <div className="form-note" role="alert" style={{padding: '10px 12px', background: 'rgba(255,180,0,0.07)', border: '1px solid rgba(255,180,0,0.3)', borderRadius: '6px', margin: '8px 0'}}>
+                <p style={{margin: '0 0 8px'}}>
+                  <PhosphorIcon name="warning" size={14} /> This draft was edited in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is preserved — nothing was overwritten.
+                </p>
+                <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={draftBusy || busy}
+                    onClick={handleSaveOverConflict}
+                  >
+                    Save my version as revision {revisionConflict.currentRevisionNumber + 1}
+                  </button>
+                  <button
+                    type="button"
+                    className="button button-secondary"
+                    disabled={draftBusy || busy}
+                    onClick={handleReloadFromServer}
+                  >
+                    Reload server revision {revisionConflict.currentRevisionNumber}
+                  </button>
+                </div>
+              </div>
+            )}
+            <AiSuggestionDiff
+              aiResult={aiSuggestions}
+              savedRevision={savedRevision}
+              savedDraft={savedDraft}
+              currentForm={{
+                question,
+                category: kind,
+                collateral: selectedCollateral,
+                yesRule: draftForm.yesRule,
+                noRule: draftForm.noRule,
+                sources: draftForm.sources,
               }}
-            >
-              {(!resolvedCollateral.available || resolvedCollateral.legacy) && (
-                <option value={selectedCollateral}>
-                  {resolvedCollateral.optionLabel}
-                </option>
-              )}
-              {catalog.map(entry => (
-                <option key={entry.contractId} value={entry.contractId}>
-                  {entry.optionLabel}
-                </option>
-              ))}
-            </select>
-          </label>
-          {duplicateCodesInCatalog.size > 0 && (
-            <p className="form-note" style={{marginTop: '6px', lineHeight: '18px'}}>
-              Multiple Testnet assets share the code <strong>{[...duplicateCodesInCatalog].join(', ')}</strong>. Verify the exact SEP-11 issuer G-address and derived Stellar Asset Contract C-address below.
-            </p>
-          )}
-        </div>
-        {kind === 'event' && <div>
-          <label>Question
-            <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
-              <input name="question" value={question} onChange={e => {setQuestion(e.target.value); setFieldErrors(previous => ({...previous, question: undefined}));}} required maxLength="512" aria-invalid={Boolean(fieldErrors.question)} aria-describedby={fieldErrors.question ? 'question-error' : undefined} placeholder="Use a precise, verifiable yes/no question" style={{flex: 1}} />
-              <button type="button" className="button button-secondary" aria-busy={aiLoading} disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
-                {aiLoading ? 'Analyzing…' : 'Improve with AI'}
-              </button>
-            </div>
-            <FieldError name="question" errors={fieldErrors} />
-          </label>
-          {revisionConflict && <div className="form-note" role="alert" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-            <p><PhosphorIcon name="info" size={14} /> This draft was changed in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is still here; nothing was overwritten.</p>
-            <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || busy || sessionBusy || sessionRequired.current || writesBlocked || !address} onClick={() => runDraftAction(current => persistDraft(current, revisionConflict.currentRevisionId))}>Save my version as a new revision</button>
-            <button type="button" className="button button-quiet" disabled={draftBusy || aiLoading || sessionRequired.current} onClick={() => openSavedDraft(savedDraft.draftId)}>Reload server revision</button>
+              busy={aiApplyBusy || busy}
+              applyError={aiApplyError}
+              onAcceptSelected={handleAcceptAiSuggestions}
+              onRejectAll={handleRejectAiSuggestions}
+            />
           </div>}
-          <AiAssistStatus
-            state={aiError?.code || (aiLoading ? 'busy' : null)}
-            message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
-            onRetry={() => handleAiAssist()}
-            retryDisabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || busy}
-          />
-          <AiSuggestionDiff
-          aiResult={aiSuggestions}
-          savedRevision={savedRevision}
-          savedDraft={savedDraft}
-          currentForm={{question, category: kind, collateral: selectedCollateral,
-            yesRule: draftForm.yesRule, noRule: draftForm.noRule, sources: draftForm.sources}}
-          busy={aiApplyBusy || draftBusy || sessionBusy || sessionRequired.current || writesBlocked || busy}
-          applyError={aiApplyError}
-          onAcceptSelected={handleAcceptAiSuggestions}
-          onRejectAll={handleRejectAiSuggestions}
-        />
-
-        </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
         <label>Trading close (UTC)
           <input name="closes" type="datetime-local" required value={closes} onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined}));}} aria-invalid={Boolean(fieldErrors.tradingClose)} aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined} />

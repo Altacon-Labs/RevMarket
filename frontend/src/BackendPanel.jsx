@@ -6,7 +6,7 @@ import {useActivityProfile} from './lib/useActivityProfile.mjs';
 
 import NetworkGuidanceBanner from './components/NetworkGuidanceBanner.jsx';
 
-export default function BackendPanel({address, lastAction, authenticated, authEnabled, networkGuidance = null, checkingNetwork = false, onCheckNetwork, onLogin, onConnect}) {
+export default function BackendPanel({address, lastAction, networkGuidance = null, checkingNetwork = false, onCheckNetwork, onConnect}) {
   const {state, busy, load, signIn, signOut, deleteProfile} = useActivityProfile({address, lastAction});
   const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
   const writesBlocked = Boolean(address && !walletWritable);
@@ -21,16 +21,12 @@ export default function BackendPanel({address, lastAction, authenticated, authEn
     emptyState = {icon: 'refresh', title: 'Checking activity service', description: 'Loading your off-chain activity status.'};
   } else if (state.status === 'offline') {
     emptyState = {icon: 'info', title: 'Activity service unavailable', description: state.message, action: {label: 'Retry', disabled: busy, onClick: load}};
-  } else if (!authenticated) {
-    emptyState = {icon: 'user', title: 'Sign in to view activity', description: 'Sign in to your RevMarket account before connecting a Stellar wallet.', action: {label: 'Sign in', disabled: !authEnabled, onClick: onLogin}};
   } else if (!address) {
     emptyState = {icon: 'wallet', title: 'Connect a Stellar wallet', description: 'Connect Freighter on Stellar Testnet to create a wallet-scoped activity profile.', action: {label: 'Connect Freighter', disabled: busy, onClick: onConnect}};
   } else if (writesBlocked && !state.profile) {
     emptyState = {icon: 'info', title: 'Activity sign-in paused (read-only mode)', description: networkGuidance.writeBlockedReason};
   } else if (!state.profile) {
-    emptyState = state.sessionExpired
-      ? {icon: 'user', title: 'Backend session expired', description: 'Your wallet is still connected. Sign in to restore your optional activity session. Previous actions will not be retried.', action: {label: 'Sign in again', disabled: busy || writesBlocked, onClick: signIn}}
-      : {icon: 'user', title: 'Activity profile not set up', description: 'Create an optional off-chain profile to review actions reported by this app.', action: {label: 'Enable activity profile', disabled: busy || writesBlocked, onClick: signIn}};
+    emptyState = {icon: 'user', title: 'Activity profile not set up', description: 'Enable this optional off-chain profile with a separate message signature. Browsing and on-chain actions do not require this session or Privy sign-in.', action: {label: 'Enable activity profile', disabled: busy || writesBlocked, onClick: signIn}};
   } else if (state.items.length === 0) {
     emptyState = {icon: 'pulse', title: 'No reported actions yet', description: 'Market actions reported by this app will appear here.', action: {label: 'Refresh', disabled: busy, onClick: load}};
   }

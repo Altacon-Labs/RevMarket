@@ -73,8 +73,9 @@ export async function fetchSourceV2({adapter, observationWindow, maxAgeSeconds, 
 }
 
 /** Collect, decide and encode a real canonical v2 package; does not submit settlement transactions. */
-export async function collectEvidenceV2({binding, adapters, decide, maxAgeSeconds, fetcher = fetch, clock = () => Math.floor(Date.now() / 1000)}) {
+export async function collectEvidenceV2({binding, adapters, decide, explain, maxAgeSeconds, fetcher = fetch, clock = () => Math.floor(Date.now() / 1000)}) {
   checkPolicy(binding?.observationWindow, maxAgeSeconds);
+  if (explain !== undefined && typeof explain !== 'function') fail('INVALID_ADAPTER', 'explain must be a function');
   if (!Array.isArray(adapters) || adapters.length === 0 || adapters.length > MAX_EVIDENCE_V2_SOURCES || typeof decide !== 'function') {
     fail('INVALID_ADAPTER', 'One to 32 adapters and a decision function are required');
   }
@@ -83,7 +84,15 @@ export async function collectEvidenceV2({binding, adapters, decide, maxAgeSecond
   const sources = Object.freeze(await Promise.all(adapters.map(adapter => fetchSourceV2({adapter,
     observationWindow: binding.observationWindow, maxAgeSeconds, fetcher, clock}))));
   const decision = await decide(sources);
+  // Pass a detached, immutable decision: explanation must never alter the outcome.
+  let rationale;
+  if (explain !== undefined) {
+    const explanationDecision = Object.freeze({...decision, sourceIds: Object.freeze([...(decision?.sourceIds ?? [])])});
+    rationale = await explain(sources, explanationDecision);
+  }
   const decidedAt = clock();
-  return encodeEvidenceV2({...binding, schema: 'revmarket.evidence.v2', version: 2, sources, decision,
+  // A binding is market configuration, never an authority for resolver-written rationale.
+  const {rationale: ignoredRationale, ...marketBinding} = binding;
+  return encodeEvidenceV2({...marketBinding, ...(explain === undefined ? {} : {rationale}), schema: 'revmarket.evidence.v2', version: 2, sources, decision,
     timestamps: {observedAt: Math.max(...sources.map(source => source.observedAt)), decidedAt, packagedAt: clock()}});
 }
