@@ -519,6 +519,7 @@ export function resolveModalCollateralConfig({
 }
 
 let activityExpiryTimer;
+let activitySessionKnown = false;
 
 function rememberActivityExpiry(profile) {
   if (activityExpiryTimer) clearTimeout(activityExpiryTimer);
@@ -531,7 +532,19 @@ function rememberActivityExpiry(profile) {
   activityExpiryTimer = setTimeout(() => clearActivitySession('expired'), delay);
 }
 
-export async function api(path, {method = 'GET', body, signal, timeoutMs = DEFAULT_API_TIMEOUT_MS, fetcher = fetch} = {}) {
+export const SESSION_EXPIRED_MESSAGE = 'Your backend session expired. Your form inputs are preserved. Sign in again, then review and submit your changes. Nothing will be retried automatically.';
+
+export class BackendSessionExpiredError extends Error {
+  constructor(body) {
+    super(SESSION_EXPIRED_MESSAGE);
+    this.name = 'BackendSessionExpiredError';
+    this.code = 'BACKEND_SESSION_EXPIRED';
+    this.status = 401;
+    this.body = body;
+  }
+}
+
+export async function api(path, {method = 'GET', body, signal, timeoutMs = DEFAULT_API_TIMEOUT_MS, fetcher = fetch, invalidateSession = true} = {}) {
   const controller = new AbortController();
   let timedOut = false;
   const abort = reason => controller.abort(reason);
@@ -581,17 +594,25 @@ export async function api(path, {method = 'GET', body, signal, timeoutMs = DEFAU
     try {
       value = await response.json();
     } catch {
+      if (response.status === 401 && !path.startsWith('/auth/')) {
+        if (invalidateSession && (path !== '/me' || method !== 'GET' || activitySessionKnown)) clearActivitySession('expired');
+        throw new BackendSessionExpiredError(null);
+      }
       const error = new Error('Activity service returned an invalid response');
       error.code = 'INVALID_API_RESPONSE';
       throw error;
     }
     if (!response.ok) {
+      if (response.status === 401 && !path.startsWith('/auth/')) {
+        if (invalidateSession && (path !== '/me' || method !== 'GET' || activitySessionKnown)) clearActivitySession('expired');
+        throw new BackendSessionExpiredError(value);
+      }
       const error = new Error(value.error || 'Activity service error');
       error.status = response.status;
       error.body = value;
-      if (response.status === 401 && path !== '/me' && !path.startsWith('/auth/')) clearActivitySession('expired');
       throw error;
     }
+    if (path === '/me' && method === 'GET' && value?.wallet) activitySessionKnown = true;
     return value;
   } finally {
     if (timer !== null) clearTimeout(timer);
@@ -600,6 +621,7 @@ export async function api(path, {method = 'GET', body, signal, timeoutMs = DEFAU
 }
 
 export function clearActivitySession(reason = 'expired') {
+  activitySessionKnown = false;
   if (activityExpiryTimer) clearTimeout(activityExpiryTimer);
   activityExpiryTimer = undefined;
   if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('revmarket:activity-session-invalidated', {detail: {reason}}));
@@ -616,7 +638,9 @@ export async function signInActivity(address, isCurrent = () => true) {
   const fixtureWallet = import.meta.env?.VITE_E2E_TEST_MODE === 'true'
     ? window.__REVMARKET_E2E__?.wallet
     : null;
-  const signMessage = fixtureWallet?.signMessage || freighter.signMessage || freighter.default?.signMessage;
+  const signMessage = fixtureWallet?.signMessage
+    ? (...args) => fixtureWallet.signMessage(...args)
+    : (freighter.signMessage || freighter.default?.signMessage);
   await checkWallet(address);
   assertCurrent();
   const challenge = await api('/auth/challenge', {method: 'POST', body: {wallet: address}});
@@ -655,6 +679,7 @@ export async function ensureActivitySession(address, {
   checkWallet: validateWallet,
   request = api,
   signIn = signInActivity,
+  allowSignIn = true,
 } = {}) {
   if (!address) throw new Error('Connect a Freighter wallet first.');
   const {checkWallet} = validateWallet ? {checkWallet: validateWallet} : await import('./wallet.mjs');
@@ -666,13 +691,19 @@ export async function ensureActivitySession(address, {
 
   let profile = null;
   try {
-    profile = await request('/me');
+    // An explicit sign-in check may find an expired cookie. Do not invalidate
+    // the caller's recovery operation while it is establishing a new session.
+    profile = await request('/me', {invalidateSession: false});
   } catch (error) {
     if (error.status !== 401) throw error;
   }
   assertCurrent();
   let established = false;
   if (profile?.wallet !== address) {
+    if (!allowSignIn) {
+      clearActivitySession('expired');
+      throw new BackendSessionExpiredError({});
+    }
     await signIn(address, isCurrent);
     established = true;
     assertCurrent();
@@ -828,14 +859,6 @@ export function isAiAssistResultStale(result, currentDraft, currentForm) {
   );
 }
 
-export async function listDrafts({signal} = {}) {
-  const result = await api('/drafts', {signal});
-  if (!result || !Array.isArray(result.drafts)) {
-    throw new Error('Draft list returned an invalid response.');
-  }
-  return result.drafts;
-}
-
 export async function createDraft(draftData = {}, options = {}) {
   const collateral = draftData.collateral !== undefined
     ? pinCollateralForDraft(draftData.collateral, options)
@@ -872,8 +895,9 @@ export async function getReviewQueue({signal} = {}) {
   return result.queue;
 }
 
-export async function submitReview(draftId, {decision, reason, expiry, expectedRevisionId}) {
+export async function submitReview(draftId, {decision, reason, reasonCategory, expiry, expectedRevisionId}) {
   const body = {decision, reason, expectedRevisionId};
+  if (reasonCategory !== undefined) body.reasonCategory = reasonCategory;
   if (expiry !== undefined) body.expiry = expiry;
   return await api(`/drafts/${draftId}/review`, {method: 'POST', body});
 }
@@ -918,6 +942,10 @@ export function validateReviewerWallet(input) {
 
 export async function getCurrentSession({signal} = {}) {
   return await api('/me', {signal});
+}
+
+export async function getPublicStatus({signal} = {}) {
+  return await api('/status', {signal});
 }
 
 export async function getAdminNetwork({signal} = {}) {

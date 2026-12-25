@@ -1,14 +1,25 @@
 import {Link} from 'react-router-dom';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
+import {
+  EVIDENCE_VERIFICATION_ACCESS_NOTE,
+  EVIDENCE_VERIFICATION_CONCEPTS,
+  EVIDENCE_VERIFICATION_SUMMARY,
+} from '../lib/evidence-help.mjs';
 
 const pages = {
   'how-to-use': {
-    eyebrow: 'GUIDE', title: 'How to use RevMarket', intro: 'Browse a market, read its terms, and connect Freighter only when you are ready to authorize a Stellar Testnet transaction.',
-    sections: [['Browse markets', 'Use the market categories or search to find a question. Open a market to review its close time, pool sizes, and resolution notes.'], ['Sign in or connect a wallet', 'Privy sign-in creates a RevMarket account using email OTP or supported web3 wallets. Freighter is a separate connection used to sign Stellar transactions.'], ['Take a position', 'On a deployed market, choose YES or NO, enter a test XLM amount, and review the transaction in Freighter. Never approve a transaction you do not understand.'], ['Resolution and claims', 'Markets are resolved by the configured operator. If the resolution deadline expires, eligible positions may claim a refund according to the contract.']],
+    eyebrow: 'GUIDE', title: 'How to use RevMarket', intro: 'Browse markets in safe read-only mode, verify Freighter is set to Stellar Testnet (Test Net), and approve transactions only when ready.',
+    sections: [
+      ['Browse markets (read-only)', 'Use the market categories or search to find a question. Market browsing and contract reads work without a wallet, and remain safely read-only if Freighter is connected on another network.'],
+      ['Stellar Testnet requirement & Freighter switching', 'RevMarket operates on Stellar Testnet only — Mainnet and real funds are blocked. Freighter does not let web apps silently switch your network: open the Freighter extension, go to Settings or the network menu, select Test Net (Stellar Testnet), and click "Check Freighter network". A requested switch is never treated as active until Freighter reports Stellar Testnet back to the app.'],
+      ['Connect Freighter', 'No app sign-in is required. Connect Freighter to identify your Stellar Testnet wallet; connecting does not sign a transaction. Optional Privy sign-in and the activity profile are separate from on-chain actions.'],
+      ['Take a position', 'On a deployed Testnet market, choose YES or NO, enter a test XLM amount, and review the transaction in Freighter. Writes are blocked whenever Freighter reports an unsupported or unreadable network.'],
+      ['Resolution and claims', 'Markets are resolved by the configured operator. If the resolution deadline expires, eligible positions may claim a refund according to the contract.'],
+    ],
   },
   'how-it-works': {
     eyebrow: 'PROTOCOL', title: 'How RevMarket works', intro: 'RevMarket is a binary prediction-market prototype using a Soroban escrow contract and an operator-run resolution service.',
-    sections: [['Create', 'A market records a yes/no question, type, close time, and resolution deadline on Stellar. Price markets use BTC, ETH, or XLM observations.'], ['Stake', 'Participants select YES or NO and escrow test XLM. One position per wallet is supported for each market.'], ['Resolve', 'After closing, an authorized resolver submits an outcome and evidence digest. The contract checks authorization and timing; price evidence checks run in the off-chain service.'], ['Settle or refund', 'Winners receive a proportional payout. A missed resolution deadline opens the refund path. The operator key remains a centralized trust assumption.']],
+    sections: [['Create', 'A market records a yes/no question, type, close time, and resolution deadline on Stellar. Price markets use BTC, ETH, or XLM observations.'], ['Stake', 'Participants select YES or NO and escrow test XLM. One position per wallet is supported for each market.'], ['Resolve', 'After closing, an authorized resolver submits an outcome and evidence digest. The contract checks authorization and timing; price evidence checks run in the off-chain service.'], ['Settle or refund', 'Winners receive a proportional payout. A missed resolution deadline opens the refund path. The operator key remains a centralized trust assumption.'], ['Evidence verification', `${EVIDENCE_VERIFICATION_SUMMARY} ${EVIDENCE_VERIFICATION_CONCEPTS.map(item => `${item.title}: ${item.body}`).join(' ')} ${EVIDENCE_VERIFICATION_ACCESS_NOTE}`]],
   },
   terms: {
     eyebrow: 'LEGAL', title: 'Terms of use', intro: 'RevMarket is a software prototype for Stellar Testnet. These notices describe the current demo and are not a substitute for jurisdiction-specific legal terms.',

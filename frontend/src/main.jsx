@@ -23,9 +23,10 @@ function AuthenticatedApp() {
 }
 
 function Root() {
+	const e2eAuth = window.__REVMARKET_E2E__?.auth;
 	const e2eMode = import.meta.env.VITE_E2E_TEST_MODE === 'true';
 	const app = e2eMode
-		? <BrowserRouter><App privyEnabled ready authenticated user={{email: {address: 'browser-fixture@revmarket.test'}}} onLogin={() => {}} onLogout={() => {}} /></BrowserRouter>
+		? <BrowserRouter><App privyEnabled={e2eAuth?.enabled ?? true} ready={e2eAuth?.ready ?? true} authenticated={e2eAuth?.authenticated ?? false} user={e2eAuth?.authenticated === false ? null : {email: {address: 'browser-fixture@revmarket.test'}}} onLogin={() => {window.__REVMARKET_E2E__.appLoginRequests++; e2eAuth?.onLogin?.();}} onLogout={() => {}} /></BrowserRouter>
 		: privyAppId
 			? <PrivyProvider appId={privyAppId} config={privyConfig}><BrowserRouter><AuthenticatedApp /></BrowserRouter></PrivyProvider>
 			: <BrowserRouter><App privyEnabled={false} /></BrowserRouter>;

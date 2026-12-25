@@ -9,7 +9,7 @@
 - Live API calls may be unavailable, rate limited, geoblocked, delayed or dishonest. Price timestamps record local receipt time rather than provider-signed market timestamps. The narrow observation policy intentionally abstains if missed.
 - No event evidence service is bundled. Event creation/staking/refunds work, but automatic event settlement requires at least two real, configured evidence providers. The service does not browse the web or ask Gemini for facts.
 - One worker per resolver account. Polling and sequential scans support at most 1,000 markets; the frontend shows the latest 50. Production indexing, queues, schedule guarantees, multi-process coordination and alerting remain backlog work.
-- Evidence is persisted to the worker filesystem and its hash is committed on-chain. Durable replicated hosting and an evidence retrieval UI/API are not implemented.
+- Evidence is persisted to the worker filesystem and its hash is committed on-chain. Durable replicated hosting is not implemented. `GET /api/evidence/<digest>` serves a package only if the operator has configured evidence storage for the API. See [EVIDENCE_USER_GUIDE.md](EVIDENCE_USER_GUIDE.md) for how to check a file.
 - Storage archival requires operator/user restoration tooling. Reads via simulation do not renew storage TTL. Submitted `keepalive` calls and monitoring are required for long-delayed claims.
 - Payouts round down; dust is permanently retained in contract escrow. No sweep exists. The pool cap avoids multiplication overflow.
 - The token must be the native XLM SAC at deployment; the contract accepts any 7-decimal token and the frontend always labels it XLM. The deployer must verify the token ID. Arbitrary token support is not implemented.

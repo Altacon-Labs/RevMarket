@@ -13,7 +13,7 @@ npx playwright install --with-deps chromium
 npm run test:browser
 ```
 
-The browser runner starts the local API on port 3001 and the Vite client on port 5173, uses a disposable SQLite database, and injects deterministic wallet/RPC and provider fixtures. CI runs this command after the existing JavaScript tests and frontend build. The runner prints one summary line when all fixture scenarios pass; the authoritative result is the JavaScript CI job for the PR commit. This environment has not executed that CI job.
+The browser runner starts the local API on port 3001 and the Vite client on port 5173, uses a disposable SQLite database, and injects deterministic wallet/RPC and provider fixtures. It checks anonymous market browsing without app login or signatures, then exercises successful connection, user denial, missing extension, wrong network, and confirmed/rejected transaction outcomes. CI runs this command after the existing JavaScript tests and frontend build. The runner prints one summary line when all fixture scenarios pass; the authoritative result is the JavaScript CI job for the PR commit. This environment has not executed that CI job.
 
 Run the manual check only with a disposable Testnet wallet and the current deployment details.
 
