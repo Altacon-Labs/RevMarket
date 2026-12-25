@@ -1,6 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
+import {WITHDRAWAL_VS_MODERATION_COPY, isDraftDeployed} from '../../../shared/lifecycle-moderation.mjs';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
-import {getDraft, listDrafts} from '../lib/backend.mjs';
+import {getDraft, listDrafts, withdrawDraft} from '../lib/backend.mjs';
+import {getDraftActionAvailability} from '../lib/draft-workflow.mjs';
 import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
 
 const STATUS_LABELS = {
@@ -29,7 +31,9 @@ export default function MyDraftsPanel({onSelectDraft, onClose}) {
   useAccessibleDialog({isOpen: true, busy: false, onClose, containerRef: dialogRef});
   const [drafts, setDrafts] = useState(null);
   const [loadError, setLoadError] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
   const [loadingId, setLoadingId] = useState(null);
+  const [withdrawingId, setWithdrawingId] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,6 +65,23 @@ export default function MyDraftsPanel({onSelectDraft, onClose}) {
     }
   }
 
+  async function handleWithdraw(draft) {
+    setWithdrawingId(draft.id);
+    setLoadError('');
+    setStatusMessage('');
+    try {
+      await withdrawDraft(draft.id);
+      setDrafts(prev => (prev || []).map(item => (
+        item.id === draft.id ? {...item, status: 'draft'} : item
+      )));
+      setStatusMessage(`Draft #${draft.id} withdrawn to editable draft. Any pending publication intent was invalidated.`);
+    } catch (err) {
+      setLoadError(err.message || 'Could not withdraw that draft.');
+    } finally {
+      setWithdrawingId(null);
+    }
+  }
+
   return (
     <div className="dialog-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}>
       <section
@@ -82,9 +103,19 @@ export default function MyDraftsPanel({onSelectDraft, onClose}) {
           </button>
         </div>
 
+        <p className="form-note" style={{margin: '8px 0 12px'}}>
+          <strong>Draft withdrawal vs. discovery moderation:</strong> {WITHDRAWAL_VS_MODERATION_COPY.withdrawalSummary} {WITHDRAWAL_VS_MODERATION_COPY.moderationSummary}
+        </p>
+
         {loadError && (
           <p className="form-error" role="alert" style={{margin: '12px 0'}}>
             {loadError}
+          </p>
+        )}
+
+        {statusMessage && (
+          <p className="status-message" role="status" style={{margin: '12px 0'}}>
+            {statusMessage}
           </p>
         )}
 
@@ -113,6 +144,8 @@ export default function MyDraftsPanel({onSelectDraft, onClose}) {
           >
             {drafts.map(draft => {
               const editable = EDITABLE_STATUSES.has(draft.status);
+              const availability = getDraftActionAvailability(draft.status);
+              const deployed = isDraftDeployed(draft.status);
               return (
                 <li
                   key={draft.id}
@@ -149,21 +182,40 @@ export default function MyDraftsPanel({onSelectDraft, onClose}) {
                       {' · '}
                       {formatDate(draft.updatedAt ?? draft.createdAt)}
                     </p>
+                    {deployed && (
+                      <p className="form-note" style={{margin: '4px 0 0', fontSize: '12px'}}>
+                        Withdrawal unavailable after confirmed deployment. Discovery moderation is separate and does not alter on-chain state or claims.
+                      </p>
+                    )}
                   </div>
-                  <button
-                    className="button button-secondary"
-                    disabled={loadingId === draft.id}
-                    onClick={() => handleOpen(draft)}
-                    aria-label={`${editable ? 'Edit' : 'View'} draft: ${draft.question || 'untitled'}`}
-                    style={{whiteSpace: 'nowrap', fontSize: '13px', padding: '6px 12px'}}
-                  >
-                    {loadingId === draft.id
-                      ? 'Loading…'
-                      : editable
-                        ? <><PhosphorIcon name="pencil" size={14} /> Edit</>
-                        : <><PhosphorIcon name="eye" size={14} /> View</>
-                    }
-                  </button>
+                  <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
+                    {availability.canWithdraw && (
+                      <button
+                        type="button"
+                        className="button button-quiet"
+                        disabled={withdrawingId === draft.id || loadingId === draft.id}
+                        onClick={() => handleWithdraw(draft)}
+                        aria-label={`Withdraw draft: ${draft.question || 'untitled'}`}
+                        style={{whiteSpace: 'nowrap', fontSize: '13px', padding: '6px 12px'}}
+                      >
+                        {withdrawingId === draft.id ? 'Withdrawing…' : 'Withdraw'}
+                      </button>
+                    )}
+                    <button
+                      className="button button-secondary"
+                      disabled={loadingId === draft.id || withdrawingId === draft.id}
+                      onClick={() => handleOpen(draft)}
+                      aria-label={`${editable ? 'Edit' : 'View'} draft: ${draft.question || 'untitled'}`}
+                      style={{whiteSpace: 'nowrap', fontSize: '13px', padding: '6px 12px'}}
+                    >
+                      {loadingId === draft.id
+                        ? 'Loading…'
+                        : editable
+                          ? <><PhosphorIcon name="pencil" size={14} /> Edit</>
+                          : <><PhosphorIcon name="eye" size={14} /> View</>
+                      }
+                    </button>
+                  </div>
                 </li>
               );
             })}

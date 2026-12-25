@@ -10,8 +10,10 @@ import {
 import TimestampContext from './TimestampContext.jsx';
 
 const FIELD_LABELS = {
+  network: 'network',
   contractId: 'contract ID',
   marketId: 'market ID',
+  rulesDigest: 'canonical rules digest',
   question: 'question',
   closesAt: 'close time',
 };
@@ -70,6 +72,8 @@ function resultView(result) {
       return {tone: 'bad', text: 'The selected file is not valid UTF-8 JSON.'};
     case 'not-v1':
       return {tone: 'bad', text: `The selected file is not version-1 settlement evidence: ${result.reason}.`};
+    case 'not-v2':
+      return {tone: 'bad', text: `The selected file is not version-2 settlement evidence: ${result.reason}.`};
     case 'too-large':
       return {tone: 'bad', text: `The selected file is larger than the ${MAX_EVIDENCE_BYTES / 1024 / 1024} MiB limit.`};
     case 'empty':
@@ -145,7 +149,7 @@ export default function SettlementEvidence({market, contractId, refundable = fal
     setBusy(true);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      setResult(await verifyEvidenceBytes({bytes, market, contractId}));
+      setResult(await verifyEvidenceBytes({bytes, market, contractId, network, rulesDigest}));
     } catch {
       setResult({status: 'read-error'});
     } finally {

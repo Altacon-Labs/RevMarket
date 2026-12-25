@@ -11,6 +11,7 @@ const ZERO = /^0{64}$/;
 const CONTRACT_ID = /^C[A-Z2-7]{55}$/;
 const PRICE_DECISION = /^-?\d+$/;
 const V1_KEYS = ['closesAt', 'contractId', 'decision', 'marketId', 'observations', 'question', 'version'];
+const V2_KEYS = ['closesAt', 'contractId', 'decision', 'marketId', 'network', 'observations', 'question', 'rulesDigest', 'version'];
 const EVENT_DECISION_KEYS = ['confidence', 'outcome'];
 
 const isPlainObject = value =>
@@ -58,19 +59,38 @@ function toBytes(value) {
   return null;
 }
 
-/** Parse and validate the v1 shape without rewriting or re-serializing the bytes. */
-function validateV1(bytes) {
+/** Parse and validate the v1 or v2 shape without rewriting or re-serializing the bytes. */
+function validateEvidence(bytes) {
   let evidence;
   try {
     evidence = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes));
   } catch {
     return {status: 'malformed'};
   }
+  if (!isPlainObject(evidence)) return {status: 'not-v1', reason: 'top-level must be a JSON object'};
+
+  if (evidence.version === 2) {
+    const reject = reason => ({status: 'not-v2', reason});
+    if (!sameKeys(evidence, V2_KEYS)) return reject(`top-level keys must be exactly ${V2_KEYS.join(', ')}`);
+    const {network, contractId, marketId, rulesDigest, question, closesAt, observations, decision} = evidence;
+    if (typeof network !== 'string' || network.trim() === '' || network.length > 128) return reject('network must be a non-empty string');
+    if (typeof contractId !== 'string' || !CONTRACT_ID.test(contractId)) return reject('contractId must be a Stellar contract address');
+    if (marketId !== null && (!Number.isInteger(marketId) || marketId < 0 || marketId > 2 ** 32 - 1)) return reject('marketId must be null or an unsigned 32-bit integer');
+    if (typeof rulesDigest !== 'string' || !HEX64.test(rulesDigest) || ZERO.test(rulesDigest)) return reject('rulesDigest must be a non-zero 64-character lowercase hex digest');
+    if (typeof question !== 'string' || question === '') return reject('question must be a non-empty string');
+    if (!Number.isSafeInteger(closesAt) || closesAt <= 0) return reject('closesAt must be a positive integer');
+    if (!Array.isArray(observations) || observations.length === 0 || !observations.every(isPlainObject)) return reject('observations must be a non-empty array of objects');
+    const priceDecision = typeof decision === 'string' && PRICE_DECISION.test(decision);
+    const eventDecision = isPlainObject(decision) && sameKeys(decision, EVENT_DECISION_KEYS)
+      && Number.isInteger(decision.outcome) && Number.isInteger(decision.confidence);
+    if (!priceDecision && !eventDecision) return reject('decision must be a decimal string or an object with integer outcome and confidence');
+    return {status: 'valid', evidence};
+  }
+
   const reject = reason => ({status: 'not-v1', reason});
-  if (!isPlainObject(evidence)) return reject('top-level must be a JSON object');
   if (!sameKeys(evidence, V1_KEYS)) return reject(`top-level keys must be exactly ${V1_KEYS.join(', ')}`);
   const {version, contractId, marketId, question, closesAt, observations, decision} = evidence;
-  if (version !== 1) return reject('version must be 1');
+  if (version !== 1) return reject('version must be 1 or 2');
   if (typeof contractId !== 'string' || !CONTRACT_ID.test(contractId)) return reject('contractId must be a Stellar contract address');
   if (!Number.isInteger(marketId) || marketId < 0 || marketId > 2 ** 32 - 1) return reject('marketId must be an unsigned 32-bit integer');
   if (typeof question !== 'string' || question === '') return reject('question must be a non-empty string');
@@ -88,9 +108,9 @@ function validateV1(bytes) {
  *
  * @returns {Promise<{status: string, [key: string]: unknown}>} one of
  *   missing-digest | zero-digest | empty | too-large | unsupported |
- *   integrity | malformed | not-v1 | binding | ok
+ *   integrity | malformed | not-v1 | not-v2 | binding | ok
  */
-export async function verifyEvidenceBytes({bytes, market, contractId, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
+export async function verifyEvidenceBytes({bytes, market, contractId, network, rulesDigest, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
   const digest = digestOfMarket(market);
   if (digest.state === 'missing') return {status: 'missing-digest'};
   if (digest.state === 'zero') return {status: 'zero-digest'};
@@ -108,25 +128,67 @@ export async function verifyEvidenceBytes({bytes, market, contractId, maxBytes =
   }
   if (actual !== digest.hex) return {status: 'integrity', expected: digest.hex, actual};
 
-  const parsed = validateV1(view);
+  const parsed = validateEvidence(view);
   if (parsed.status !== 'valid') return parsed;
   const evidence = parsed.evidence;
 
-  const checks = [
-    ['contractId', evidence.contractId, typeof contractId === 'string' && contractId !== '' ? contractId : undefined],
-    ['marketId', evidence.marketId, Number.isFinite(Number(market?.id)) ? Number(market.id) : undefined],
-    ['question', evidence.question, typeof market?.question === 'string' ? market.question : undefined],
-    ['closesAt', evidence.closesAt, market?.closes_at == null ? undefined : Number(market.closes_at)],
-  ];
-  for (const [field, actualValue, expected] of checks) {
-    if (expected === undefined) continue;
-    if (actualValue !== expected) return {status: 'binding', field, expected, actual: actualValue};
+  const rawExpectedRulesDigest = bytesToHex(rulesDigest ?? market?.rules_digest ?? market?.rulesDigest);
+  const expectedRulesDigest = rawExpectedRulesDigest && !ZERO.test(rawExpectedRulesDigest) ? rawExpectedRulesDigest : null;
+
+  if (evidence.version === 2) {
+    const rawNetwork = network ?? market?.network;
+    const expectedNetwork = typeof rawNetwork === 'string' && rawNetwork.trim() !== '' ? rawNetwork : null;
+    if (!expectedNetwork || evidence.network !== expectedNetwork) {
+      return {status: 'binding', field: 'network', expected: expectedNetwork, actual: evidence.network};
+    }
+    const rawContractId = contractId ?? market?.address ?? market?.contractId;
+    const expectedContractId = typeof rawContractId === 'string' && rawContractId !== '' ? rawContractId : null;
+    if (!expectedContractId || evidence.contractId !== expectedContractId) {
+      return {status: 'binding', field: 'contractId', expected: expectedContractId, actual: evidence.contractId};
+    }
+    const expectedMarketId = market?.id != null && Number.isFinite(Number(market.id)) ? Number(market.id) : null;
+    if (evidence.marketId !== expectedMarketId) {
+      return {status: 'binding', field: 'marketId', expected: expectedMarketId, actual: evidence.marketId};
+    }
+    if (!expectedRulesDigest || evidence.rulesDigest !== expectedRulesDigest) {
+      return {status: 'binding', field: 'rulesDigest', expected: expectedRulesDigest, actual: evidence.rulesDigest};
+    }
+    const optionalChecks = [
+      ['question', evidence.question, typeof market?.question === 'string' ? market.question : undefined],
+      ['closesAt', evidence.closesAt, market?.closes_at == null ? undefined : Number(market.closes_at)],
+    ];
+    for (const [field, actualValue, expected] of optionalChecks) {
+      if (expected === undefined) continue;
+      if (actualValue !== expected) return {status: 'binding', field, expected, actual: actualValue};
+    }
+  } else {
+    if (expectedRulesDigest) {
+      return {status: 'binding', field: 'rulesDigest', expected: expectedRulesDigest, actual: null};
+    }
+    const checks = [
+      ['contractId', evidence.contractId, typeof contractId === 'string' && contractId !== '' ? contractId : undefined],
+      ['marketId', evidence.marketId, Number.isFinite(Number(market?.id)) ? Number(market.id) : undefined],
+      ['question', evidence.question, typeof market?.question === 'string' ? market.question : undefined],
+      ['closesAt', evidence.closesAt, market?.closes_at == null ? undefined : Number(market.closes_at)],
+    ];
+    for (const [field, actualValue, expected] of checks) {
+      if (expected === undefined) continue;
+      if (actualValue !== expected) return {status: 'binding', field, expected, actual: actualValue};
+    }
   }
+
   return {
     status: 'ok',
+    version: evidence.version,
     digest: digest.hex,
     bytes: view.byteLength,
     closesAt: evidence.closesAt,
+    ...(evidence.version === 2 ? {
+      network: evidence.network,
+      contractId: evidence.contractId,
+      marketId: evidence.marketId,
+      rulesDigest: evidence.rulesDigest,
+    } : {}),
     observations: evidence.observations.map(obs => ({
       source: typeof obs.source === 'string' ? obs.source : null,
       observedAt: obs.observedAt ?? null,

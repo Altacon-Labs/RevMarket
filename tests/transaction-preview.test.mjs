@@ -375,6 +375,8 @@ test('preview dialog renders the full intent summary and disables confirmation w
   assert.match(html, /0\.0010000 XLM \(10000 stroops\)/);
   assert.match(html, /Transfers 10\.0000000 XLM/);
   assert.match(html, /Estimate from transaction simulation|Estimated from transaction simulation/);
+  assert.match(html, /110000000 base units/);
+  assert.match(html, /later stakes before close can change/);
   assert.match(html, new RegExp(`predict\\(user=${source}, id=1, side=0, amount=100000000\\)`));
   assert.match(html, /Confirm and sign in Freighter/);
 
