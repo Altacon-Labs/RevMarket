@@ -18,6 +18,9 @@ export default function Header({
   address,
   busy,
   previewMode,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   search,
   onSearch,
   sidebarCollapsed,
@@ -41,6 +44,8 @@ export default function Header({
   const walletButtonRef = useRef(null);
   const menuButtonRef = useRef(null);
   const location = useLocation();
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const observedLabel = networkGuidance?.observedLabel || "Unknown";
 
   useEffect(() => {
     setMenuOpen(false);
@@ -184,12 +189,12 @@ export default function Header({
         </div>
 
         <button
-          className="button button-primary auth-action"
+          className="button button-secondary auth-action"
           disabled={!authenticated && !authEnabled}
-          title={!authenticated && !authEnabled ? 'Configure VITE_PRIVY_APP_ID to enable sign-in' : undefined}
+          title={!authenticated && !authEnabled ? 'Optional app sign-in is unavailable. You can still connect Freighter.' : undefined}
           onClick={() => (authenticated ? onLogout?.() : onLogin?.())}
         >
-          {authenticated ? 'Sign out' : 'Sign in'}
+          {authenticated ? 'Sign out' : 'Sign in (optional)'}
         </button>
 
         {/* Freighter Wallet Container with Dropdown Menu */}
@@ -198,7 +203,7 @@ export default function Header({
             ref={walletButtonRef}
             className={`wallet-button${address ? ' has-dropdown' : ''}`}
             aria-label={address ? `Freighter wallet ${shortAddress(address)}. Click for options` : 'Connect Freighter Stellar wallet'}
-            title={address ? 'Freighter wallet options' : 'Connect a Stellar wallet with Freighter'}
+            title={address ? 'Freighter wallet options' : 'Connect Freighter directly; no app sign-in required'}
             aria-expanded={walletDropdownOpen}
             aria-haspopup={address ? 'true' : undefined}
             disabled={busy}
@@ -214,53 +219,73 @@ export default function Header({
             )}
           </button>
 
-          {address && walletDropdownOpen && (
-            <div className="wallet-dropdown" role="menu" aria-label="Wallet actions">
-              <div className="wallet-dropdown-header">
-                <div className="wallet-dropdown-badge">
-                  <span className="wallet-dot is-connected" />
-                  <span>Stellar Testnet</span>
+              {address && walletDropdownOpen && (
+                <div className="wallet-dropdown" role="menu" aria-label="Wallet actions">
+                  <div className="wallet-dropdown-header">
+                    <div className="wallet-dropdown-badge">
+                      <span className={`wallet-dot ${walletWritable ? 'is-connected' : 'is-warning'}`} />
+                      <span>Observed: {observedLabel}</span>
+                    </div>
+                    <span className="wallet-dropdown-full-address" title={address}>
+                      {shortAddress(address)}
+                    </span>
+                  </div>
+                  {!walletWritable && (
+                    <p className="form-note" role="status" style={{padding: '4px 10px 8px', lineHeight: '16px'}}>
+                      Requested: Stellar Testnet. Writes blocked until Freighter reports Testnet.
+                    </p>
+                  )}
+                  <div className="wallet-dropdown-actions">
+                    {!walletWritable && onCheckNetwork && (
+                      <button
+                        type="button"
+                        className="wallet-dropdown-item"
+                        role="menuitem"
+                        disabled={checkingNetwork}
+                        onClick={() => {
+                          setWalletDropdownOpen(false);
+                          onCheckNetwork();
+                        }}
+                      >
+                        <PhosphorIcon name="refresh" size={16} />
+                        <span>{checkingNetwork ? 'Checking network…' : 'Check Freighter network'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="wallet-dropdown-item"
+                      role="menuitem"
+                      onClick={handleCopyAddress}
+                    >
+                      <PhosphorIcon name={copied ? 'check' : 'copy'} size={16} />
+                      <span>{copied ? 'Copied to clipboard' : 'Copy address'}</span>
+                    </button>
+                    <a
+                      className="wallet-dropdown-item"
+                      role="menuitem"
+                      href={`https://stellar.expert/explorer/testnet/account/${address}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      onClick={() => setWalletDropdownOpen(false)}
+                    >
+                      <PhosphorIcon name="globe" size={16} />
+                      <span>View on Explorer</span>
+                    </a>
+                    <button
+                      type="button"
+                      className="wallet-dropdown-item is-destructive"
+                      role="menuitem"
+                      onClick={() => {
+                        setWalletDropdownOpen(false);
+                        onDisconnect?.();
+                      }}
+                    >
+                      <PhosphorIcon name="signOut" size={16} />
+                      <span>Disconnect</span>
+                    </button>
+                  </div>
                 </div>
-                <span className="wallet-dropdown-full-address" title={address}>
-                  {shortAddress(address)}
-                </span>
-              </div>
-              <div className="wallet-dropdown-actions">
-                <button
-                  type="button"
-                  className="wallet-dropdown-item"
-                  role="menuitem"
-                  onClick={handleCopyAddress}
-                >
-                  <PhosphorIcon name={copied ? 'check' : 'copy'} size={16} />
-                  <span>{copied ? 'Copied to clipboard' : 'Copy address'}</span>
-                </button>
-                <a
-                  className="wallet-dropdown-item"
-                  role="menuitem"
-                  href={`https://stellar.expert/explorer/testnet/account/${address}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  onClick={() => setWalletDropdownOpen(false)}
-                >
-                  <PhosphorIcon name="globe" size={16} />
-                  <span>View on Explorer</span>
-                </a>
-                <button
-                  type="button"
-                  className="wallet-dropdown-item is-destructive"
-                  role="menuitem"
-                  onClick={() => {
-                    setWalletDropdownOpen(false);
-                    onDisconnect?.();
-                  }}
-                >
-                  <PhosphorIcon name="signOut" size={16} />
-                  <span>Disconnect</span>
-                </button>
-              </div>
-            </div>
-          )}
+              )}
         </div>
 
         <div className="menu-wrap">

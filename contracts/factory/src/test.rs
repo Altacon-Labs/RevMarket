@@ -102,7 +102,7 @@ fn create_market_dual_auth(
     reviewer_epoch: u32,
     params: &MarketParams,
 ) -> RevMarketFactoryClient<'static> {
-    let args = (
+    let args: soroban_sdk::Vec<soroban_sdk::Val> = (
         creator.clone(),
         reviewer.clone(),
         version,

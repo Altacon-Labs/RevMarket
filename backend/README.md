@@ -122,3 +122,13 @@ CONTRACT_ID=CACP6QFWWZ7BBMDXB5KHC6AAQKE3HBQ4MFFZNNAIJWYK7P6GXJAMLHIN npm run ing
 - Client-reported `/api/activity` rows remain `unverified_client_report` and are never upgraded or cross-linked based on a supplied `txHash`.
 - Results are ordered newest-first by `(ledger DESC, event_id DESC)` with an opaque base64url `cursor` (`?limit=1..100&cursor=...&eventType=...`) that stays stable across duplicate `ledger_closed_at` timestamps, concurrent ingestion of newer ledgers, and SQLite/process restarts.
 - Responses include `verificationSource` (`soroban_rpc_indexer`, `networkPassphrase`, `contractId`, `clientReportsIncluded: false`) and `freshness` (`status`, `complete`, `fresh`, `stale`, `lagging`, `lagReasons`, `hasGaps`, `gapCount`, `ageSeconds`, `staleAfterSeconds`, `ledgerLag`, and recorded `gaps`). Configure `CONTRACT_ID` and optional `INDEXER_STALE_AFTER_SECONDS` (default `120`) in the backend process environment.
+
+## Draft withdrawal and listing moderation
+
+Owners may withdraw submitted or approved unpublished drafts. Withdrawal returns the proposal to draft and invalidates pending publication intents. Confirmed and deployed drafts cannot be withdrawn.
+
+Super-admins can hide or restore a listing from its direct market page with a public reason. Discovery excludes hidden listings while direct links, settlement evidence, positions and claims remain available. These decisions do not call the contract.
+
+Set backend CONTRACT_ID to the same Testnet contract as frontend VITE_CONTRACT_ID. Moderation is scoped to that contract and network. If the moderation service is unavailable, discovery waits for a successful check while direct links and positions remain available.
+
+Schema version 7 retains any unscoped version 6 records in listing_moderations_legacy. Administrators must review and reapply those records to the intended contract. The migration cannot safely infer their contract.

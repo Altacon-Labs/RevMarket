@@ -24,3 +24,20 @@ test('bad HTTP and oversized provider responses are rejected',async()=>{
   await assert.rejects(getJson('https://example.org',async()=>({ok:true,text:async()=>' '.repeat(100001)})));
   await assert.rejects(getJson('https://example.org',async()=>({ok:true,text:async()=>'{broken'})));
 });
+test('price sources are exposed with the URLs settlement uses',async()=>{
+  const {priceSources}=await import('../service/providers.mjs');
+  const sources=priceSources('XLM');
+  assert.deepEqual(sources.map(x=>[x.source,x.url]),[['coinbase','https://api.coinbase.com/v2/prices/XLM-USD/spot'],['kraken','https://api.kraken.com/0/public/Ticker?pair=XXLMZUSD'],['bitstamp','https://www.bitstamp.net/api/v2/ticker/xlmusd/']]);
+  assert.equal(sources[0].extract({data:{amount:'0.1'}}),'0.1');
+  assert.throws(()=>priceSources('DOGE'),/Unsupported asset/);
+});
+test('event source URLs are validated and returned as URL objects',async()=>{
+  const {eventSourceUrls}=await import('../service/providers.mjs');
+  const urls=eventSourceUrls(['https://a.example/e?x=1','https://b.example/e']);
+  assert.ok(urls.every(u=>u instanceof URL));assert.deepEqual(urls.map(u=>u.hostname),['a.example','b.example']);
+  for(const bad of [['https://a.example'],['https://a.example','https://b.example','https://c.example','https://d.example','https://e.example','https://f.example'],['http://a.example','https://b.example'],['https://a.example/1','https://a.example/2'],['https://u:p@a.example','https://b.example']])assert.throws(()=>eventSourceUrls(bad));
+});
+test('provider errors carry codes and keep their messages',async()=>{
+  await assert.rejects(getJson('https://example.org',async()=>({ok:false,status:503})),e=>e.code==='HTTP_ERROR'&&e.status===503&&e.message==='Evidence provider HTTP 503');
+  await assert.rejects(getJson('https://example.org',async()=>({ok:true,text:async()=>' '.repeat(100001)})),e=>e.code==='RESPONSE_TOO_LARGE'&&e.message==='Evidence response too large');
+});

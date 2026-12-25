@@ -4,7 +4,7 @@ export function openStore(filename) {
   const db=new DatabaseSync(filename);
   db.exec('PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000;');
   const version=db.prepare('PRAGMA user_version').get().user_version;
-  if(version>5){db.close();throw new Error('Database schema is newer than this backend');}
+  if(version>7){db.close();throw new Error('Database schema is newer than this backend');}
   if(version===0) db.exec(`
     BEGIN;
     CREATE TABLE users(wallet TEXT PRIMARY KEY, created_at INTEGER NOT NULL, last_login INTEGER NOT NULL);
@@ -174,5 +174,28 @@ export function openStore(filename) {
     PRAGMA user_version=5;
     COMMIT;
   `);
+  if(db.prepare('PRAGMA user_version').get().user_version===5) db.exec(`
+    BEGIN;
+    ALTER TABLE review_decisions ADD COLUMN reason_category TEXT;
+    PRAGMA user_version=6;
+    COMMIT;
+  `);
+  if(db.prepare('PRAGMA user_version').get().user_version===6) {
+    const columns=db.prepare('PRAGMA table_info(listing_moderations)').all();
+    db.exec('BEGIN');
+    try {
+      if(columns.length && !columns.some(c=>c.name==='contract_id')) db.exec('ALTER TABLE listing_moderations RENAME TO listing_moderations_legacy');
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS listing_moderations_legacy(market_id INTEGER PRIMARY KEY,status TEXT NOT NULL,reason TEXT NOT NULL,updated_by TEXT NOT NULL,updated_at INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS listing_moderations(network_passphrase TEXT NOT NULL,contract_id TEXT NOT NULL,market_id INTEGER NOT NULL CHECK(market_id>=0 AND market_id<=4294967295),status TEXT NOT NULL CHECK(status IN ('hidden','restored')),reason TEXT NOT NULL,updated_by TEXT NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(network_passphrase,contract_id,market_id));
+        PRAGMA user_version=7;
+      `);
+      db.exec('COMMIT');
+    } catch(error) {db.exec('ROLLBACK'); throw error;}
+  }
+  // Older version 7 databases may predate the review reason column.
+  if(!db.prepare('PRAGMA table_info(review_decisions)').all().some(c=>c.name==='reason_category'))
+    db.exec('ALTER TABLE review_decisions ADD COLUMN reason_category TEXT');
   return db;
+
 }

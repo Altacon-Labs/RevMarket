@@ -2,6 +2,13 @@ import {createServer} from 'node:http';
 import {createHash,randomBytes} from 'node:crypto';
 import {correlationId,writeStructuredLog} from '../shared/observability.mjs';
 import {RULES_SCHEMA,encodeRulesV1} from '../shared/rules-digest.mjs';
+import {
+  WITHDRAWAL_VS_MODERATION_COPY,
+  isDraftDeployed,
+  isDraftWithdrawable,
+  validateModerationPayload,
+} from '../shared/lifecycle-moderation.mjs';
+import {validateChangeRequestReason} from '../shared/review-reasons.mjs';
 import {File} from 'node:buffer';
 import {Keypair,Networks,StrKey} from '@stellar/stellar-sdk';
 import {DEFAULT_STALE_AFTER_SECONDS,queryVerifiedWalletActivity,validateVerifiedActivityConfig} from './verified-activity.mjs';
@@ -442,6 +449,21 @@ export function createApi(options={}){
         if(route==='GET /api/health')return send(200,{status:'ok',service:'revmarket-api',version:1,network:'testnet',automationEnabled:false});
         return send(200,{status:'ready',service:'revmarket-api'});
       }
+      if(route==='GET /api/status'){
+        let dbReady=false;
+        try{db.prepare('SELECT 1').get();dbReady=true;}catch{}
+        const adminWallet=peekSessionWallet(req);
+        const isSuperAdmin=adminWallet&&superAdmins.has(adminWallet);
+        const networkPolicy=isSuperAdmin
+          ?{role:'super_admin',activeNetwork:'testnet',networks:{testnet:{available:true},mainnet:{available:false,reason:'Mainnet is not deployed or supported by this application.'}}}
+          :null;
+        return send(200,{
+          api:{ready:dbReady,checkedAt:time},
+          network:'testnet',
+          mainnetAvailable:false,
+          ...(networkPolicy?{networkPolicy}:{}),
+        });
+      }
       if(route==='POST /api/auth/challenge'){
         const body=await bodyOf(req);object(body,['wallet']);
         if(typeof body.wallet!=='string' || !StrKey.isValidEd25519PublicKey(body.wallet))throw new ApiError(400,'Valid Stellar G-address required');
@@ -617,26 +639,17 @@ export function createApi(options={}){
             createdAt:r.created_at,
             ...inspectRevisionCanonicalRules(r),
           }));
-          const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
-          return send(200,{draft,revisions,reviews});
+          const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,reason_category AS reasonCategory,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
+          const auditEvents=db.prepare('SELECT id,actor_wallet AS actorWallet,action,detail_json AS detailJson,created_at AS createdAt FROM audit_events WHERE draft_id=? ORDER BY id ASC').all(draftId).map(event=>{
+            let detail={};
+            try{detail=JSON.parse(event.detailJson||'{}');}catch{detail={};}
+            return {id:event.id,actorWallet:event.actorWallet,action:event.action,detail,createdAt:event.createdAt};
+          });
+          return send(200,{draft,revisions,reviews,auditEvents});
         }
+
         // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
         if(req.method==='GET'&&subPath==='rules-digest'){
-          const wallet=session(req);
-          const draft=db.prepare('SELECT id,owner_wallet AS ownerWallet FROM drafts WHERE id=?').get(draftId);
-          if(!draft)throw new ApiError(404,'Draft not found');
-          const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
-          if(draft.ownerWallet!==wallet&&!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Access denied');
-          const revisions=db.prepare('SELECT id,revision_number,question,category,metadata_json,trading_close,observation_time,resolution_deadline,yes_rule,no_rule,equality_rule,sources_json,fallback_rule,unavailable_data_rule,collateral,fee_bps,resolver,policy_version,implementation_version,content_hash FROM draft_revisions WHERE draft_id=? ORDER BY revision_number DESC').all(draftId);
-          const latest=revisions[0];
-          if(!latest)throw new ApiError(404,'No revisions found for this draft');
-          const payload=buildRulesV1Input(Object.assign({}, latest, {sources_json: latest.sources_json || '[]'}));
-          const rulesDigest=buildRulesDigestFromPayload(payload);
-          if(rulesDigest.error)throw new ApiError(500,rulesDigest.error);
-          return send(200,{rulesDigest:rulesDigest.digest, rulesVersion:rulesDigest.version, rulesJson:rulesDigest.json});
-        }
-        // PUT /api/drafts/:id — update (creates new revision, invalidates approval)
-          if(req.method==='GET'&&subPath==='rules-digest'){
             const wallet=session(req);
             const draft=db.prepare('SELECT id,owner_wallet AS ownerWallet FROM drafts WHERE id=?').get(draftId);
             if(!draft)throw new ApiError(404,'Draft not found');
@@ -700,27 +713,58 @@ export function createApi(options={}){
         // POST /api/drafts/:id/withdraw
         if(req.method==='POST'&&subPath==='withdraw'){
           const wallet=session(req);
-          const draft=db.prepare('SELECT * FROM drafts WHERE id=?').get(draftId);
-          if(!draft)throw new ApiError(404,'Draft not found');
-          if(draft.owner_wallet!==wallet)throw new ApiError(403,'Only the owner can withdraw a draft');
-          if(!['submitted','approved'].includes(draft.status))throw new ApiError(409,`Cannot withdraw a draft in status: ${draft.status}`);
           db.exec('BEGIN IMMEDIATE');
           try{
+            const draft=db.prepare('SELECT * FROM drafts WHERE id=?').get(draftId);
+            if(!draft)throw new ApiError(404,'Draft not found');
+            if(draft.owner_wallet!==wallet)throw new ApiError(403,'Only the owner can withdraw a draft');
+            if(isDraftDeployed(draft.status)){
+              throw new ApiError(409,WITHDRAWAL_VS_MODERATION_COPY.deployedWithdrawalBlocked,{
+                code:'draft_already_deployed',
+                status:draft.status,
+              });
+            }
+            if(!isDraftWithdrawable(draft.status)){
+              throw new ApiError(409,`Cannot withdraw a draft in status: ${draft.status}. Only unpublished submitted or approved drafts can be withdrawn.`,{
+                code:'draft_not_withdrawable',
+                status:draft.status,
+              });
+            }
             db.prepare("UPDATE drafts SET status='draft',updated_at=? WHERE id=?").run(time,draftId);
             db.prepare("UPDATE publication_intents SET status='invalidated',invalidated_reason='draft_withdrawn',invalidated_at=?,updated_at=? WHERE draft_id=? AND status='pending'").run(time,time,draftId);
-            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(?,?,?,?,?)').run(draftId,wallet,'withdrawn',JSON.stringify({previousStatus:draft.status}),time);
+            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(?,?,?,?,?)').run(draftId,wallet,'withdrawn',JSON.stringify({previousStatus:draft.status,scope:'off_chain_draft'}),time);
             db.exec('COMMIT');
+            return send(200,{status:'draft',previousStatus:draft.status,scope:'off_chain_draft'});
           }catch(e){db.exec('ROLLBACK');throw e;}
-          return send(200,{status:'draft'});
         }
         // POST /api/drafts/:id/review — reviewer decision
         if(req.method==='POST'&&subPath==='review'){
           const wallet=session(req);
           const reviewer=db.prepare('SELECT wallet FROM reviewers WHERE wallet=? AND revoked_at IS NULL').get(wallet);
           if(!reviewer)throw new ApiError(403,'Active reviewer role required');
-          const body=await bodyOf(req);object(body,['decision','reason','expiry','expectedRevisionId']);
+          const body=await bodyOf(req);object(body,['decision','reason','reasonCategory','expiry','expectedRevisionId']);
           if(!['changes_requested','rejected','approved'].includes(body.decision))throw new ApiError(400,'Decision must be changes_requested, rejected, or approved');
           if(!Number.isSafeInteger(body.expectedRevisionId)||body.expectedRevisionId<=0)throw new ApiError(400,'expectedRevisionId is required');
+          let storedReason='';
+          let storedReasonCategory=null;
+          if(body.decision==='changes_requested'){
+            const validated=validateChangeRequestReason({
+              reason:body.reason,
+              reasonCategory:body.reasonCategory,
+              requireCategory:false,
+            });
+            if(!validated.valid)throw new ApiError(400,validated.error);
+            storedReason=validated.reason;
+            storedReasonCategory=validated.reasonCategory;
+          }else{
+            if(body.reasonCategory!==undefined&&body.reasonCategory!==null&&body.reasonCategory!==''){
+              throw new ApiError(400,'reasonCategory is only supported for changes_requested decisions');
+            }
+            if(body.reason!==undefined&&typeof body.reason!=='string'){
+              throw new ApiError(400,'reason must be a string');
+            }
+            storedReason=typeof body.reason==='string'?body.reason.trim():'';
+          }
           db.exec('BEGIN IMMEDIATE');
           try{
             // Read state inside the write lock so the checks and the decision are atomic
@@ -736,12 +780,12 @@ export function createApi(options={}){
               expiry=body.expiry||(time+86400); // Default 24h expiry
               if(expiry<=time)throw new ApiError(400,'Expiry must be in the future');
             }
-            db.prepare('INSERT INTO review_decisions(draft_id,revision_id,reviewer_wallet,decision,reason,approved_params_hash,expiry,created_at) VALUES(?,?,?,?,?,?,?,?)').run(draftId,draft.current_revision_id,wallet,body.decision,body.reason||'',approvedHash,expiry,time);
+            db.prepare('INSERT INTO review_decisions(draft_id,revision_id,reviewer_wallet,decision,reason,reason_category,approved_params_hash,expiry,created_at) VALUES(?,?,?,?,?,?,?,?,?)').run(draftId,draft.current_revision_id,wallet,body.decision,storedReason,storedReasonCategory,approvedHash,expiry,time);
             const statusMap={changes_requested:'changes_requested',rejected:'rejected',approved:'approved'};
             db.prepare('UPDATE drafts SET status=?,updated_at=? WHERE id=?').run(statusMap[body.decision],time,draftId);
-            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(?,?,?,?,?)').run(draftId,wallet,'reviewed',JSON.stringify({decision:body.decision,revisionId:draft.current_revision_id,approvedHash,expiry}),time);
+            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(?,?,?,?,?)').run(draftId,wallet,'reviewed',JSON.stringify({decision:body.decision,revisionId:draft.current_revision_id,approvedHash,expiry,reason:storedReason,reasonCategory:storedReasonCategory}),time);
             db.exec('COMMIT');
-            return send(200,{status:statusMap[body.decision],approvedParamsHash:approvedHash,expiry});
+            return send(200,{status:statusMap[body.decision],approvedParamsHash:approvedHash,expiry,revisionId:draft.current_revision_id,reason:storedReason,reasonCategory:storedReasonCategory});
           }catch(e){db.exec('ROLLBACK');throw e;}
         }
         // POST /api/drafts/:id/ai-assist — AI drafting suggestions
@@ -903,6 +947,44 @@ export function createApi(options={}){
           if(intent.creatorWallet!==wallet&&!reviewer&&!superAdmins.has(wallet))throw new ApiError(403,'Access denied');
           return send(200,{intent});
         }
+      }
+      // Listing decisions are scoped to the configured Testnet contract and affect discovery only.
+      if(url.pathname==='/api/moderations'||url.pathname.startsWith('/api/moderations/')||route==='POST /api/admin/moderations'){
+        const contract=verifiedActivityConfig.contractId;
+        if(!contract)throw new ApiError(503,'Listing moderation requires a configured CONTRACT_ID');
+        const scope=req.method==='GET'?url.searchParams.get('contractId'):null;
+        if(req.method==='GET'&&scope!==contract)throw new ApiError(409,'Listing contract does not match the configured Testnet contract');
+        const columns='market_id AS marketId,status,reason,updated_at AS updatedAt';
+        if(route==='GET /api/moderations'){
+          const includeRestored=url.searchParams.get('includeRestored')==='true';
+          const rows=db.prepare('SELECT '+columns+' FROM listing_moderations WHERE network_passphrase=? AND contract_id=?'+(includeRestored?'':" AND status='hidden'")+' ORDER BY updated_at DESC,market_id ASC').all(targetNetworkPassphrase,contract);
+          return send(200,{contractId:contract,network:targetNetwork,moderations:rows,affectsOnChainState:false,affectsClaims:false});
+        }
+        if(url.pathname.startsWith('/api/moderations/')&&req.method==='GET'){
+          const raw=url.pathname.slice('/api/moderations/'.length);
+          if(!/^(0|[1-9]\d*)$/.test(raw)||!Number.isSafeInteger(Number(raw))||Number(raw)>4294967295)throw new ApiError(400,'Invalid market ID');
+          const row=db.prepare('SELECT '+columns+' FROM listing_moderations WHERE network_passphrase=? AND contract_id=? AND market_id=?').get(targetNetworkPassphrase,contract,Number(raw))||null;
+          return send(200,{contractId:contract,moderation:row,affectsOnChainState:false,affectsClaims:false});
+        }
+        if(route==='POST /api/admin/moderations'){
+          const wallet=session(req);
+          if(!superAdmins.has(wallet))throw new ApiError(403,'Super-admin access required');
+          const body=await bodyOf(req);object(body,['contractId','marketId','status','reason']);
+          if(body.contractId!==contract)throw new ApiError(409,'Listing contract does not match the configured Testnet contract');
+          const validated=validateModerationPayload(body);
+          if(!validated.valid)throw new ApiError(400,validated.error);
+          db.exec('BEGIN IMMEDIATE');
+          try{
+            const existing=db.prepare('SELECT status FROM listing_moderations WHERE network_passphrase=? AND contract_id=? AND market_id=?').get(targetNetworkPassphrase,contract,validated.marketId);
+            db.prepare('INSERT INTO listing_moderations(network_passphrase,contract_id,market_id,status,reason,updated_by,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(network_passphrase,contract_id,market_id) DO UPDATE SET status=excluded.status,reason=excluded.reason,updated_by=excluded.updated_by,updated_at=excluded.updated_at')
+              .run(targetNetworkPassphrase,contract,validated.marketId,validated.status,validated.reason,wallet,time);
+            db.prepare('INSERT INTO audit_events(draft_id,actor_wallet,action,detail_json,created_at) VALUES(NULL,?,?,?,?)')
+              .run(wallet,'listing_moderated',JSON.stringify({contractId:contract,network:targetNetwork,marketId:validated.marketId,status:validated.status,reason:validated.reason,previousStatus:existing?.status??null,affectsOnChainState:false,affectsClaims:false}),time);
+            db.exec('COMMIT');
+            return send(200,{moderation:{marketId:validated.marketId,status:validated.status,reason:validated.reason,updatedAt:time},affectsOnChainState:false,affectsClaims:false});
+          }catch(e){db.exec('ROLLBACK');throw e;}
+        }
+        throw new ApiError(405,'Method not allowed');
       }
       // GET /api/review-queue — list reviewable and previously decided drafts (reviewer or super-admin only)
       if(route==='GET /api/review-queue'){

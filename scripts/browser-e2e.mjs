@@ -1,3 +1,4 @@
+import {sessionRecoveryScenarios} from './session-recovery-browser.mjs';
 import {createHash} from 'node:crypto';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -11,6 +12,7 @@ import {openStore} from '../backend/store.mjs';
 import {createMarketEventIngestor} from '../backend/indexer.mjs';
 import {DEFAULT_VERIFIED_ACTIVITY_CONTRACT_ID} from '../backend/verified-activity.mjs';
 import {sc} from '../shared/stellar.mjs';
+import {testOnboarding} from './browser-onboarding.mjs';
 
 const origin = 'http://127.0.0.1:5173';
 const admin = Keypair.random();
@@ -65,7 +67,34 @@ async function navigate(page, path) {
 }
 
 async function confirmTransactionPreview(page) {
-  await page.getByTestId('transaction-preview').waitFor();
+  const dialog = page.getByTestId('transaction-preview');
+  await dialog.waitFor();
+  if (await page.evaluate(() => window.innerWidth <= 760)) {
+    const layout = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="transaction-preview"]');
+      const actions = panel?.querySelector('.dialog-actions');
+      const buttons = [...(actions?.querySelectorAll('button') || [])];
+      const rect = element => {
+        const box = element.getBoundingClientRect();
+        return {left: box.left, right: box.right, top: box.top, bottom: box.bottom, height: box.height};
+      };
+      return {
+        viewport: {width: window.innerWidth, height: window.innerHeight},
+        panel: panel ? rect(panel) : null,
+        actions: actions ? rect(actions) : null,
+        buttons: buttons.map(rect),
+      };
+    });
+    if (!layout.panel || layout.panel.left < 0 || layout.panel.right > layout.viewport.width) {
+      throw new Error(`Mobile transaction dialog exceeds viewport: ${JSON.stringify(layout)}`);
+    }
+    if (layout.buttons.length !== 2 || layout.buttons.some(button =>
+      button.height < 40 || button.left < 0 || button.right > layout.viewport.width ||
+      button.top < 0 || button.bottom > layout.viewport.height
+    )) {
+      throw new Error(`Mobile transaction confirm/cancel controls are not fully visible and tappable: ${JSON.stringify(layout)}`);
+    }
+  }
   await page.getByRole('button', {name: 'Confirm and sign in Freighter'}).click();
 }
 
@@ -79,7 +108,7 @@ async function switchWallet(page, address) {
     window.__REVMARKET_E2E__.wallet.address = next;
     window.__REVMARKET_E2E__.wallet.connected = false;
   }, address);
-  await page.getByRole('button', {name: 'Connect Freighter', exact: true}).click();
+  await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).click();
 }
 
 async function api(page, path, {method = 'GET', body} = {}) {
@@ -124,9 +153,10 @@ try {
     headless: true,
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined,
   });
+  await testOnboarding(browser, origin);
   const context = await browser.newContext();
   const page = await context.newPage();
-  page.setDefaultTimeout(12_000);
+  page.setDefaultTimeout(Number(process.env.BROWSER_TIMEOUT_MS) || 30_000);
 
   const fixtureNow = Math.floor(Date.now() / 1000);
   const evidenceText = JSON.stringify({
@@ -214,10 +244,11 @@ try {
         async isConnected() { return this.connected; },
         async isAllowed() { return this.connected; },
         async signMessage() {
-          this.calls.signMessage++;
-          const signedMessage = this.pendingSignatures[this.address];
+          const wallet = state.wallet;
+          wallet.calls.signMessage++;
+          const signedMessage = wallet.pendingSignatures[wallet.address];
           if (!signedMessage) return {error: 'No deterministic signature was prepared'};
-          return {signedMessage, signerAddress: this.address};
+          return {signedMessage, signerAddress: wallet.address};
         },
         async signTransaction(xdr) {
           this.calls.signTransaction++;
@@ -296,6 +327,7 @@ try {
     await route.fulfill({response, body: JSON.stringify(challenge)});
   });
 
+  if (!process.argv.includes('--session-recovery-only')) {
   // First-time users can browse publicly without app login, wallet access, or signatures.
   await page.goto(`${origin}/markets`);
   await page.getByRole('heading', {name: 'Prediction markets'}).waitFor();
@@ -303,7 +335,7 @@ try {
   await publicMarket.waitFor();
   await publicMarket.click();
   await page.getByRole('heading', {name: 'Will browser fixture market settle YES?'}).waitFor();
-  await page.getByRole('button', {name: 'Sign in', exact: true}).waitFor();
+  await page.getByRole('button', {name: 'Sign in (optional)', exact: true}).waitFor();
   const browsingActivity = await page.evaluate(() => ({
     appLoginRequests: window.__REVMARKET_E2E__.appLoginRequests,
     ...window.__REVMARKET_E2E__.wallet.calls,
@@ -357,9 +389,11 @@ try {
   // Start the existing session and market-lifecycle scenarios with a fresh anonymous page fixture.
   await page.reload();
 
+  }
+
   // Settings: connect a deterministic Testnet wallet, establish a session and manage a reviewer.
   await page.goto(`${origin}/settings`);
-  await page.getByRole('button', {name: 'Connect Freighter', exact: true}).click();
+  await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).click();
   await page.getByRole('button', {name: 'Verify super-admin access'}).click();
   await page.getByText('Super admin', {exact: true}).waitFor();
   await page.getByLabel('Reviewer Stellar G-address').fill(reviewer.publicKey());
@@ -371,6 +405,9 @@ try {
   await page.getByRole('button', {name: 'Verify super-admin access'}).click();
   await page.getByText('Not authorized', {exact: true}).waitFor();
 
+  await sessionRecoveryScenarios({page, context, api});
+
+  if (!process.argv.includes('--session-recovery-only')) {
   const now = Math.floor(Date.now() / 1000);
   const draft = await api(page, '/api/drafts', {
     method: 'POST',
@@ -523,13 +560,15 @@ try {
   await confirmTransactionPreview(page);
   await page.getByText(/Confirmed: fixture-claim-2/).waitFor();
 
-  // Wallet rejection must remain visible and must not create a position.
+  // Wallet rejection and cancellation remain reachable on a narrow touch viewport.
+  await page.setViewportSize({width: 320, height: 700});
   await navigate(page, '/event/will-browser-fixture-reject-a-wallet-signature#3');
   await page.evaluate(() => { window.__REVMARKET_E2E__.wallet.rejectNextSign = true; });
   await page.getByRole('button', {name: 'Confirm position'}).click();
   await confirmTransactionPreview(page);
   await page.locator('.status-message').getByText(/Wallet signature declined/).waitFor();
   await page.getByRole('button', {name: 'Cancel'}).click();
+  await page.setViewportSize({width: 1280, height: 900});
 
   // A reviewer API outage is surfaced as an error rather than a false successful refresh.
   await switchWallet(page, admin.publicKey());
@@ -540,6 +579,10 @@ try {
   await page.locator('.form-error').waitFor();
 
   console.log('Browser fixture scenarios passed: anonymous public browse and Freighter success/denial/missing-extension/wrong-network outcomes; Settings/session switching; reviewer add; creator submit/reviewer decision/publication-intent reload; legacy position/settlement/evidence/claim; timeout refund; deterministic event ingestion/stale checkpoint; wallet rejection; reviewer API outage.');
+} catch (error) {
+  console.error(`Frontend server output:\n${frontend.output()}`);
+  console.error(`Backend server output:\n${backend.output()}`);
+  throw error;
 } finally {
   if (browser) await browser.close();
   for (const child of children.reverse()) {

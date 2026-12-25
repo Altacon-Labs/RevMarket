@@ -5,12 +5,15 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, open, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { parseEvidenceV2Bytes } from '../shared/evidence-v2.mjs';
 
 export const MAX_EVIDENCE_BYTES = 1024 * 1024; // Same limit as the in-browser verifier (docs/issues/F03-evidence-verifier.md).
 const DIGEST = /^[0-9a-f]{64}$/;
+const ZERO64 = /^0{64}$/;
 const CONTRACT_ID = /^C[A-Z2-7]{55}$/;
 const PRICE_DECISION = /^-?\d+$/;
 const V1_KEYS = ['closesAt', 'contractId', 'decision', 'marketId', 'observations', 'question', 'version'];
+const V2_KEYS = ['closesAt', 'contractId', 'decision', 'marketId', 'network', 'observations', 'question', 'rulesDigest', 'version'];
 const EVENT_DECISION_KEYS = ['confidence', 'outcome'];
 
 export class EvidenceExportError extends Error {
@@ -80,16 +83,35 @@ async function readCandidate(realRoot, digest, maxBytes) {
   }
 }
 
-function validateV1(bytes) {
+function validateEvidence(bytes) {
   let evidence;
   try { evidence = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(bytes)); }
   // The parser message can quote file content, so it is not included.
   catch { fail('MALFORMED_JSON', 'Evidence file is not valid UTF-8 JSON'); }
+  if (!isPlainObject(evidence)) fail('NOT_V1_EVIDENCE', 'Evidence file is not v1 settlement evidence: top level must be a JSON object');
+
+  if (evidence.version === 2) {
+    const reject = reason => fail('NOT_V2_EVIDENCE', `Evidence file is not v2 settlement evidence: ${reason}`);
+    if (!sameKeys(evidence, V2_KEYS)) reject(`top-level keys must be exactly ${V2_KEYS.join(', ')}`);
+    const {network, contractId, marketId, rulesDigest, question, closesAt, observations, decision} = evidence;
+    if (typeof network !== 'string' || network.trim() === '' || network.length > 128) reject('network must be a non-empty string');
+    if (typeof contractId !== 'string' || !CONTRACT_ID.test(contractId)) reject('contractId must be a Stellar contract address');
+    if (marketId !== null && (!Number.isInteger(marketId) || marketId < 0 || marketId > 2 ** 32 - 1)) reject('marketId must be null or an unsigned 32-bit integer');
+    if (typeof rulesDigest !== 'string' || !DIGEST.test(rulesDigest) || ZERO64.test(rulesDigest)) reject('rulesDigest must be a non-zero 64-character lowercase hex digest');
+    if (typeof question !== 'string' || question === '') reject('question must be a non-empty string');
+    if (!Number.isSafeInteger(closesAt) || closesAt <= 0) reject('closesAt must be a positive integer');
+    if (!Array.isArray(observations) || observations.length === 0 || !observations.every(isPlainObject)) reject('observations must be a non-empty array of objects');
+    const priceDecision = typeof decision === 'string' && PRICE_DECISION.test(decision);
+    const eventDecision = isPlainObject(decision) && sameKeys(decision, EVENT_DECISION_KEYS)
+      && Number.isInteger(decision.outcome) && Number.isInteger(decision.confidence);
+    if (!priceDecision && !eventDecision) reject('decision must be a decimal string or an object with integer outcome and confidence');
+    return {version: 2, network, contractId, marketId, rulesDigest};
+  }
+
   const reject = reason => fail('NOT_V1_EVIDENCE', `Evidence file is not v1 settlement evidence: ${reason}`);
-  if (!isPlainObject(evidence)) reject('top level must be a JSON object');
   if (!sameKeys(evidence, V1_KEYS)) reject(`top-level keys must be exactly ${V1_KEYS.join(', ')}`);
   const {version, contractId, marketId, question, closesAt, observations, decision} = evidence;
-  if (version !== 1) reject('version must be 1');
+  if (version !== 1) reject('version must be 1 or 2');
   if (typeof contractId !== 'string' || !CONTRACT_ID.test(contractId)) reject('contractId must be a Stellar contract address');
   if (!Number.isInteger(marketId) || marketId < 0 || marketId > 2 ** 32 - 1) reject('marketId must be an unsigned 32-bit integer');
   if (typeof question !== 'string' || question === '') reject('question must be a non-empty string');
@@ -99,7 +121,7 @@ function validateV1(bytes) {
   const eventDecision = isPlainObject(decision) && sameKeys(decision, EVENT_DECISION_KEYS)
     && Number.isInteger(decision.outcome) && Number.isInteger(decision.confidence);
   if (!priceDecision && !eventDecision) reject('decision must be a decimal string or an object with integer outcome and confidence');
-  return {contractId, marketId};
+  return {version: 1, contractId, marketId};
 }
 
 async function publish(realOut, digest, bytes) {
@@ -160,11 +182,48 @@ export async function exportEvidence({root, digest, out, maxBytes = MAX_EVIDENCE
   const bytes = await readCandidate(realRoot, digest, maxBytes);
   const actual = sha256(bytes);
   if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
-  // 5. Validate the v1 shape without rewriting anything.
-  const {contractId, marketId} = validateV1(bytes);
+  // 5. Validate the v1/v2 shape without rewriting anything.
+  const meta = validateEvidence(bytes);
   // 6. Publish into an existing directory outside the root, never overwriting.
   const realOut = await resolveDirectory(out, 'Output', 'OUT_NOT_FOUND', 'OUT_NOT_DIRECTORY');
   if (isInside(realRoot, realOut)) fail('OUT_INSIDE_ROOT', 'Output directory must be outside the evidence root');
   const outFile = await publish(realOut, digest, bytes);
+  return {
+    digest,
+    bytes: bytes.length,
+    outFile,
+    contractId: meta.contractId,
+    marketId: meta.marketId,
+    ...(meta.version === 2 ? {version: 2, network: meta.network, rulesDigest: meta.rulesDigest} : {}),
+  };
+}
+
+// Export a revmarket.evidence.v2 package stored under the evidence root.
+// The file must be byte-for-byte canonical RFC 8785 JSON whose SHA-256 equals
+// the requested digest (enforced by parseEvidenceV2Bytes with strictCanonical:true).
+// Nothing is written until every check passes; an existing output file is never overwritten.
+export async function exportEvidenceV2({root, digest, out, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
+  // 1. Validate digest format before any filesystem access.
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) fail('INVALID_ARGUMENT', 'maxBytes must be a positive integer');
+  // 2. Resolve the evidence root (may itself be a symlink or junction to a real directory).
+  const realRoot = await resolveDirectory(root, 'Evidence root', 'ROOT_NOT_FOUND', 'ROOT_NOT_DIRECTORY');
+  // 3-4. Confine, size-check and read the stored bytes, then verify the hash.
+  const bytes = await readCandidate(realRoot, digest, maxBytes);
+  const actual = sha256(bytes);
+  if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
+  // 5. Validate as a canonical v2 package (parseEvidenceV2Bytes throws EvidenceSchemaError on any failure).
+  //    Re-wrap as EvidenceExportError so callers see a consistent error class.
+  let payload;
+  try {
+    ({payload} = parseEvidenceV2Bytes(bytes, {maxBytes, strictCanonical: true}));
+  } catch (e) {
+    fail(e.code ?? 'NOT_V2_EVIDENCE', `Evidence file is not valid v2 evidence: ${e.message}`);
+  }
+  // 6. Publish into an existing directory outside the root, never overwriting.
+  const realOut = await resolveDirectory(out, 'Output', 'OUT_NOT_FOUND', 'OUT_NOT_DIRECTORY');
+  if (isInside(realRoot, realOut)) fail('OUT_INSIDE_ROOT', 'Output directory must be outside the evidence root');
+  const outFile = await publish(realOut, digest, bytes);
+  const {contractId, marketId} = payload.market;
   return {digest, bytes: bytes.length, outFile, contractId, marketId};
 }
