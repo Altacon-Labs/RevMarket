@@ -1,6 +1,6 @@
 import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Link} from 'react-router-dom';
-import {ensureActivitySession, formatShortAddress, validateReviewerWallet} from '../lib/backend.mjs';
+import {ensureActivitySession, formatShortAddress, getPublicStatus, validateReviewerWallet} from '../lib/backend.mjs';
 import {
   REVOCATION_EFFECTS,
   createAdminSettingsController,
@@ -34,11 +34,34 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
   const [inputError, setInputError] = useState('');
   const [sessionState, setSessionState] = useState({status: 'unchecked', message: ''});
   const [sessionBusy, setSessionBusy] = useState(false);
+
+  // Observed network/service status (loaded once on mount, refreshed on demand)
+  const [serviceStatus, setServiceStatus] = useState({state: 'unchecked', checkedAt: null, apiReady: null, error: null});
+  const [serviceChecking, setServiceChecking] = useState(false);
+
   const operation = useRef(0);
   const activeAddress = useRef(address);
   activeAddress.current = address;
   const email = user?.email?.address;
   const rpcHost = (() => {try {return new URL(rpcUrl).host;} catch {return 'Configured RPC';}})();
+
+  // Derive contract display state from observed data only
+  const contractConfigured = Boolean(contractId);
+  // Contract is only shown as "reading" if the API is healthy AND contractId is set
+  const contractStatus = !contractConfigured
+    ? 'Read-only: no contract configured'
+    : serviceStatus.state === 'ok' && serviceStatus.apiReady
+      ? 'Contract configured — API healthy'
+      : serviceStatus.state === 'error' || serviceStatus.apiReady === false
+        ? 'Contract configured — API unavailable'
+        : 'Contract configured — not yet checked';
+
+  // Network policy: use admin-verified result when authorized, else fall back to public status
+  const networkPolicy = isAdminAuthorizedForWallet(adminState, address)
+    ? adminState.access
+    : serviceStatus.networkPolicy || null;
+
+  const mainnetReason = networkPolicy?.networks?.mainnet?.reason || 'Mainnet is not deployed or supported by this application.';
 
   useLayoutEffect(() => {
     operation.current++;
@@ -80,6 +103,50 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
     if (address) controller.restoreSession();
     return () => controller.abortInFlight();
   }, [address]);
+
+  // Load public service status once on mount — no signing, no paid chart probe
+  useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
+    async function loadStatus() {
+      try {
+        const result = await getPublicStatus({signal: controller.signal});
+        if (cancelled) return;
+        setServiceStatus({
+          state: 'ok',
+          checkedAt: result.api?.checkedAt ?? null,
+          apiReady: result.api?.ready ?? null,
+          networkPolicy: result.networkPolicy ?? null,
+          error: null,
+        });
+      } catch (err) {
+        if (cancelled || err.name === 'AbortError') return;
+        setServiceStatus({state: 'error', checkedAt: null, apiReady: false, networkPolicy: null, error: err.message || 'Status check failed.'});
+      }
+    }
+    loadStatus();
+    return () => {cancelled = true; controller.abort();};
+  }, []);
+
+  async function retryServiceStatus() {
+    if (serviceChecking) return;
+    setServiceChecking(true);
+    setServiceStatus({state: 'checking', checkedAt: null, apiReady: null, networkPolicy: null, error: null});
+    try {
+      const result = await getPublicStatus();
+      setServiceStatus({
+        state: 'ok',
+        checkedAt: result.api?.checkedAt ?? null,
+        apiReady: result.api?.ready ?? null,
+        networkPolicy: result.networkPolicy ?? null,
+        error: null,
+      });
+    } catch (err) {
+      setServiceStatus({state: 'error', checkedAt: null, apiReady: false, networkPolicy: null, error: err.message || 'Status check failed.'});
+    } finally {
+      setServiceChecking(false);
+    }
+  }
 
   function isCurrent(wallet, version) {
     return activeAddress.current === wallet && operation.current === version;
@@ -174,15 +241,29 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
     unavailable: 'Service unavailable',
     error: 'Check failed',
   };
+
+  // Service status badge label
+  const serviceStatusLabel = serviceStatus.state === 'ok' && serviceStatus.apiReady
+    ? 'API ready'
+    : serviceStatus.state === 'ok' && serviceStatus.apiReady === false
+      ? 'API not ready'
+      : serviceStatus.state === 'error'
+        ? 'Unavailable'
+        : serviceStatus.state === 'checking'
+          ? 'Checking…'
+          : 'Not checked';
+  const serviceStatusActive = serviceStatus.state === 'ok' && serviceStatus.apiReady === true;
+  const checkedAtLabel = formatCheckedAt(serviceStatus.checkedAt);
+
   return <div className="settings-page">
     <div className="page-heading"><div><p className="eyebrow">PREFERENCES & SECURITY</p><h1>Settings</h1></div></div>
-    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">ACCOUNT</p><h2>RevMarket sign-in</h2><p>Privy keeps your app account separate from Stellar transaction approvals.</p></div><span className={`settings-state${authenticated ? ' is-active' : ''}`}>{authenticated ? 'Signed in' : 'Not signed in'}</span></div><div className="settings-detail-row"><span>Email</span><strong>{email || 'No email linked'}</strong></div><div className="settings-detail-row"><span>Authentication</span><strong>{authEnabled ? 'Privy email and web3 wallet' : 'Unavailable'}</strong></div>{authenticated ? <button className="button button-secondary" onClick={() => onLogout?.()}>Sign out</button> : <button className="button button-secondary" disabled={!authEnabled} onClick={() => onLogin?.()}>Sign in</button>}</section>
+    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">ACCOUNT</p><h2>RevMarket sign-in</h2><p>Optional app sign-in uses Privy. Browsing, connecting Freighter, and on-chain actions do not require it.</p></div><span className={`settings-state${authenticated ? ' is-active' : ''}`}>{authenticated ? 'Signed in' : 'Not signed in'}</span></div><div className="settings-detail-row"><span>Email</span><strong>{email || 'No email linked'}</strong></div><div className="settings-detail-row"><span>Authentication</span><strong>{authEnabled ? 'Privy email and web3 wallet' : 'Unavailable'}</strong></div>{authenticated ? <button className="button button-secondary" onClick={() => onLogout?.()}>Sign out</button> : <button className="button button-secondary" disabled={!authEnabled} onClick={() => onLogin?.()}>Sign in</button>}</section>
     <section className="settings-section">
       <div className="settings-section-heading">
         <div>
           <p className="eyebrow">STELLAR WALLET</p>
           <h2>Transaction account</h2>
-          <p>Freighter signs transactions on Stellar Testnet only. Sign in to RevMarket before connecting; Privy login does not authorize spending.</p>
+          <p>Connect Freighter directly to identify your Stellar Testnet wallet. Each transaction requires your confirmation and a separate wallet signature.</p>
         </div>
         <span className={`settings-state${address ? (walletWritable ? ' is-active' : ' is-warning') : ''}`}>
           {address ? (walletWritable ? 'Connected' : 'Read-only') : 'Disconnected'}
@@ -201,7 +282,7 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
         />
       )}
       <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
-        {address ? <button className="button button-secondary" disabled={busy} onClick={onDisconnect}>Disconnect Freighter</button> : authenticated && <button className="button button-secondary" disabled={busy} onClick={onConnect}>Connect Freighter</button>}
+        {address ? <button className="button button-secondary" disabled={busy} onClick={onDisconnect}>Disconnect Freighter</button> : <button className="button button-secondary" disabled={busy} onClick={onConnect}>Connect Freighter</button>}
         {!address && onCheckNetwork && (
           <button type="button" className="button button-quiet" disabled={checkingNetwork} onClick={onCheckNetwork}>
             {checkingNetwork ? 'Checking Freighter…' : 'Check Freighter network'}
@@ -451,7 +532,7 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
         </>
       )}
     </section>
-    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">MARKET DATA</p><h2>Price charts</h2><p>Price-market detail charts use 5-minute, hourly, or 6-hour USD candles fetched directly from Coinbase. Event markets show live on-chain pool shares instead of simulated history.</p></div><span className="settings-state is-active">Live source</span></div><div className="settings-detail-row"><span>Supported assets</span><strong>BTC · ETH · XLM</strong></div><div className="settings-detail-row"><span>Refresh interval</span><strong>60 seconds</strong></div></section>
+    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">MARKET DATA</p><h2>Price charts</h2><p>Price-market detail charts use 5-minute, hourly, or 6-hour USD candles fetched directly from Coinbase. Event markets show live on-chain pool shares instead of simulated history.</p></div><span className="settings-state">Coinbase <em className="settings-label-note">(configured)</em></span></div><div className="settings-detail-row"><span>Chart provider</span><strong>Coinbase Advanced Trade API <em className="settings-label-note">(configured — not observed)</em></strong></div><div className="settings-detail-row"><span>Supported assets</span><strong>BTC · ETH · XLM</strong></div><div className="settings-detail-row"><span>Refresh interval</span><strong>60 seconds</strong></div></section>
     <section className="settings-section settings-links"><div className="settings-section-heading"><div><p className="eyebrow">POLICIES</p><h2>Account and protocol information</h2></div></div><Link to="/privacy">Privacy policy <PhosphorIcon name="arrowRight" size={14} /></Link><Link to="/risk">Risk disclosure <PhosphorIcon name="arrowRight" size={14} /></Link><Link to="/terms">Terms of use <PhosphorIcon name="arrowRight" size={14} /></Link></section>
   </div>;
 }

@@ -263,7 +263,7 @@ test('schema migration v5 to v6 adds nullable reason_category without losing leg
 
     const migrated = openStore(file);
     try {
-      assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 6);
+      assert.equal(migrated.prepare('PRAGMA user_version').get().user_version, 7);
       const row = migrated.prepare('SELECT reason, reason_category FROM review_decisions WHERE id=1').get();
       assert.equal(row.reason, 'Legacy uncategorized note');
       assert.equal(row.reason_category, null);
