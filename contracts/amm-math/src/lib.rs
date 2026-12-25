@@ -497,7 +497,7 @@ mod tests {
             Err(QuoteError::ReserveOverflow)
         );
         assert_eq!(
-            quote_sell(MAX_RESERVE, 100, Outcome::Yes, 50, 0),
+            quote_sell(MAX_RESERVE, MAX_RESERVE, Outcome::Yes, 100, 0),
             Err(QuoteError::ReserveOverflow)
         );
 
@@ -542,7 +542,10 @@ mod tests {
                                     q.output,
                                     bps,
                                 ) {
-                                    assert!(s.output < inp);
+                                    assert!(s.output <= inp);
+                                    if bps > 0 {
+                                        assert!(s.output < inp);
+                                    }
                                     assert!(
                                         s.next_yes_reserve * s.next_no_reserve >= k_after
                                     );

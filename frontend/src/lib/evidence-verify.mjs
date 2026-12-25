@@ -122,5 +122,14 @@ export async function verifyEvidenceBytes({bytes, market, contractId, maxBytes =
     if (expected === undefined) continue;
     if (actualValue !== expected) return {status: 'binding', field, expected, actual: actualValue};
   }
-  return {status: 'ok', digest: digest.hex, bytes: view.byteLength};
+  return {
+    status: 'ok',
+    digest: digest.hex,
+    bytes: view.byteLength,
+    closesAt: evidence.closesAt,
+    observations: evidence.observations.map(obs => ({
+      source: typeof obs.source === 'string' ? obs.source : null,
+      observedAt: obs.observedAt ?? null,
+    })),
+  };
 }

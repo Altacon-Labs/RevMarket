@@ -4,6 +4,17 @@
 
 const SECONDS_PER_DAY = 86400;
 
+export async function fetchRulesDigest(draftId, apiBase = '/api') {
+  const res = await fetch(`${apiBase}/drafts/${draftId}/rules-digest`, {
+    credentials: 'include',
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({}));
+    throw new Error(errBody.error || `Failed to fetch rules digest (${res.status})`);
+  }
+  return res.json();
+}
+
 export function toUtcInput(seconds) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) return '';
   return new Date(seconds * 1000).toISOString().slice(0, 16);
@@ -172,6 +183,8 @@ export function formFromDraftRevision(revision = {}) {
     policyVersion: value('policyVersion', 'policy_version') || '',
     implementationVersion: value('implementationVersion', 'implementation_version') || '',
     description: typeof metadata.description === 'string' ? metadata.description : '',
+    kind: typeof metadata.kind === 'string' ? metadata.kind : '',
+    metadata,
   };
 }
 
@@ -179,6 +192,11 @@ export function buildDraftPayload(form, {collateral, nowSeconds = Math.floor(Dat
   const tradingClose = parseUtcInput(form.tradingClose);
   const observationTime = parseUtcInput(form.observationTime);
   const resolutionDeadline = parseUtcInput(form.resolutionDeadline);
+  const metadata = (form.metadata && typeof form.metadata === 'object' && !Array.isArray(form.metadata))
+    ? {...form.metadata}
+    : {};
+  if (form.description !== undefined) metadata.description = (form.description || '').trim();
+  if (form.kind !== undefined && form.kind !== '') metadata.kind = form.kind;
   const payload = {
     question: (form.question || '').trim(),
     category: (form.category || 'General').trim() || 'General',
@@ -195,8 +213,8 @@ export function buildDraftPayload(form, {collateral, nowSeconds = Math.floor(Dat
     resolver: (form.resolver || '').trim(),
     policyVersion: (form.policyVersion || '').trim(),
     implementationVersion: (form.implementationVersion || '').trim(),
-    metadata: {description: (form.description || '').trim()},
-    origin: 'manual',
+    metadata,
+    origin: form.origin || 'manual',
   };
   const timingErrors = validateDraftTiming(
     {tradingClose, observationTime, resolutionDeadline},

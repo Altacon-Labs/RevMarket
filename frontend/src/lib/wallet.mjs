@@ -1,5 +1,20 @@
-import {requestAccess, getAddress, getNetworkDetails, signTransaction, isConnected, isAllowed} from '@stellar/freighter-api';
-import {Networks} from '../../../shared/stellar.mjs';
+import freighterPkg from '@stellar/freighter-api';
+import {
+  assertWritableWallet,
+  classifyNetworkDetails,
+  executeNetworkSwitchRequest,
+} from './wallet-network.mjs';
+
+const freighter = freighterPkg?.default || freighterPkg;
+const {
+  WatchWalletChanges,
+  getAddress,
+  getNetworkDetails,
+  isAllowed,
+  isConnected,
+  requestAccess,
+  signTransaction,
+} = freighter;
 
 function e2eWallet() {
   return import.meta.env?.VITE_E2E_TEST_MODE === 'true' && typeof window !== 'undefined'
@@ -7,59 +22,168 @@ function e2eWallet() {
     : null;
 }
 
-export async function checkWallet(expectedAddress) {
-  const fixture = e2eWallet();
-  const [account, network] = fixture
-    ? await Promise.all([fixture.getAddress(), fixture.getNetworkDetails()])
-    : await Promise.all([getAddress(), getNetworkDetails()]);
-  if (account.error || !account.address || account.address !== expectedAddress) {
-    throw new Error('Wallet account changed. Reconnect before continuing.');
+function resolveWalletApi(deps = {}) {
+  const fixture = deps.fixture ?? e2eWallet();
+  if (fixture) {
+    return {
+      isFixture: true,
+      requestAccess: () => fixture.requestAccess(),
+      getAddress: () => fixture.getAddress(),
+      getNetworkDetails: () => fixture.getNetworkDetails(),
+      signTransaction: (xdr, opts) => fixture.signTransaction(xdr, opts),
+      isConnected: () => fixture.isConnected(),
+      isAllowed: () => fixture.isAllowed(),
+      requestNetworkSwitch: typeof fixture.requestNetworkSwitch === 'function'
+        ? passphrase => fixture.requestNetworkSwitch(passphrase)
+        : undefined,
+    };
   }
-  if (network.error || network.networkPassphrase !== Networks.TESTNET) {
-    throw new Error('Switch Freighter to Stellar Testnet');
-  }
+  return {
+    isFixture: false,
+    requestAccess: deps.requestAccess || requestAccess,
+    getAddress: deps.getAddress || getAddress,
+    getNetworkDetails: deps.getNetworkDetails || getNetworkDetails,
+    signTransaction: deps.signTransaction || signTransaction,
+    isConnected: deps.isConnected || isConnected,
+    isAllowed: deps.isAllowed || isAllowed,
+    requestNetworkSwitch: deps.requestNetworkSwitch,
+  };
 }
 
-export async function connect() {
-  const fixture = e2eWallet();
-  const result = fixture ? await fixture.requestAccess() : await requestAccess();
-  if (result.error || !result.address) throw new Error('Freighter connection was declined or the extension is unavailable');
-  await checkWallet(result.address);
-  return result.address;
-}
-
-export async function getExistingAddress() {
+export async function observeWalletNetwork(deps = {}) {
+  const api = resolveWalletApi(deps);
   try {
-    const fixture = e2eWallet();
-    if (fixture) {
-      const installed = await fixture.isConnected();
-      if (!installed) return null;
-      const allowed = await fixture.isAllowed();
-      if (!allowed) return null;
-      const account = await fixture.getAddress();
-      return account?.address || null;
-    }
-    const installed = await isConnected();
-    if (!installed || installed.error) return null;
-    const allowed = await isAllowed();
-    if (!allowed || allowed.error || !allowed.isAllowed) return null;
-    const account = await getAddress();
-    if (account.error || !account.address) return null;
-    return account.address;
-  } catch {
-    return null;
+    const details = await api.getNetworkDetails();
+    return classifyNetworkDetails(details);
+  } catch (error) {
+    return classifyNetworkDetails({
+      error: error?.message || 'Unable to observe active network from Freighter.',
+    });
   }
 }
 
-export function signer(address) {
+export async function connectWithNetwork(deps = {}) {
+  const api = resolveWalletApi(deps);
+  const result = await api.requestAccess();
+  if (!result || result.error || !result.address) {
+    throw new Error('Freighter connection was declined or the extension is unavailable');
+  }
+  const observed = await observeWalletNetwork(deps);
+  return {address: result.address, observed};
+}
+
+export async function connect(deps = {}) {
+  const {address} = await connectWithNetwork(deps);
+  return address;
+}
+
+export async function getExistingWalletState(deps = {}) {
+  try {
+    const api = resolveWalletApi(deps);
+    if (api.isFixture) {
+      const installed = await api.isConnected();
+      if (!installed) return {address: null, observed: classifyNetworkDetails(null)};
+      const allowed = await api.isAllowed();
+      if (!allowed) return {address: null, observed: classifyNetworkDetails(null)};
+      const account = await api.getAddress();
+      const address = account?.address || null;
+      const observed = address ? await observeWalletNetwork(deps) : classifyNetworkDetails(null);
+      return {address, observed};
+    }
+
+    const installed = await api.isConnected();
+    if (!installed || installed.error || !installed.isConnected) {
+      return {address: null, observed: classifyNetworkDetails(null)};
+    }
+    const allowed = await api.isAllowed();
+    if (!allowed || allowed.error || !allowed.isAllowed) {
+      return {address: null, observed: classifyNetworkDetails(null)};
+    }
+    const account = await api.getAddress();
+    if (!account || account.error || !account.address) {
+      return {address: null, observed: classifyNetworkDetails(null)};
+    }
+    const observed = await observeWalletNetwork(deps);
+    return {address: account.address, observed};
+  } catch {
+    return {address: null, observed: classifyNetworkDetails(null)};
+  }
+}
+
+export async function getExistingAddress(deps = {}) {
+  const {address} = await getExistingWalletState(deps);
+  return address;
+}
+
+export async function requestFreighterTestnetSwitch(deps = {}) {
+  const api = resolveWalletApi(deps);
+  return await executeNetworkSwitchRequest({
+    observeNetwork: () => observeWalletNetwork(deps),
+    requestSwitch: api.requestNetworkSwitch,
+  });
+}
+
+export function watchWallet(onChange, {intervalMs = 3000, fixture} = {}) {
+  if (typeof onChange !== 'function') return () => {};
+  const activeFixture = fixture ?? e2eWallet();
+  if (activeFixture) {
+    let stopped = false;
+    let lastAddress = null;
+    let lastPassphrase = null;
+    let lastError = null;
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        const connected = await activeFixture.isConnected();
+        const allowed = connected ? await activeFixture.isAllowed() : false;
+        const account = connected && allowed ? await activeFixture.getAddress() : {address: ''};
+        const address = account?.address || '';
+        const observed = address ? await observeWalletNetwork({fixture: activeFixture}) : classifyNetworkDetails(null);
+        if (!stopped && (address !== lastAddress || observed.passphrase !== lastPassphrase || observed.error !== lastError)) {
+          lastAddress = address;
+          lastPassphrase = observed.passphrase;
+          lastError = observed.error;
+          onChange({address, observed});
+        }
+      } catch {
+        // Keep watching across transient fixture errors
+      }
+    };
+    const timer = setInterval(poll, intervalMs);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }
+
+  if (typeof window === 'undefined') return () => {};
+  const watcher = new WatchWalletChanges(intervalMs);
+  watcher.watch(params => {
+    const observed = classifyNetworkDetails(params?.error
+      ? {error: params.error}
+      : {network: params?.network, networkPassphrase: params?.networkPassphrase});
+    onChange({
+      address: params?.address || '',
+      observed,
+    });
+  });
+  return () => watcher.stop();
+}
+
+export function signer(address, deps = {}) {
+  const api = resolveWalletApi(deps);
   return async (xdr, networkPassphrase) => {
-    await checkWallet(address);
-    const fixture = e2eWallet();
-    const result = fixture
-      ? await fixture.signTransaction(xdr, {networkPassphrase, address})
-      : await signTransaction(xdr, {networkPassphrase, address});
+    await checkWallet(address, deps);
+    const result = await api.signTransaction(xdr, {networkPassphrase, address});
     if (result.error || !result.signedTxXdr) throw new Error('Transaction signature declined');
     if (result.signerAddress && result.signerAddress !== address) throw new Error('Wallet signer changed');
     return result.signedTxXdr;
   };
+}
+
+export async function checkWallet(address, deps = {}) {
+  const api = resolveWalletApi(deps);
+  const account = await api.getAddress();
+  const network = await api.getNetworkDetails();
+  return assertWritableWallet({expectedAddress: address, account, network});
 }
