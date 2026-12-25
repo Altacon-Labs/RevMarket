@@ -32,7 +32,8 @@
     "demo": "node scripts/demo.mjs",
     "evidence:export": "node scripts/export-evidence.mjs",
     "evidence:drill": "node scripts/evidence-drill.mjs",
-    "evidence:worker-drill": "node --experimental-sqlite scripts/worker-recovery-drill.mjs"
+    "evidence:worker-drill": "node --experimental-sqlite scripts/worker-recovery-drill.mjs",
+    "providers:health": "node --experimental-sqlite scripts/provider-health.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",
