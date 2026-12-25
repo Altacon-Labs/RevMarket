@@ -618,7 +618,12 @@ export function createApi(options={}){
             ...inspectRevisionCanonicalRules(r),
           }));
           const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,reason_category AS reasonCategory,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
-          return send(200,{draft,revisions,reviews});
+          const auditEvents=db.prepare('SELECT id,actor_wallet AS actorWallet,action,detail_json AS detailJson,created_at AS createdAt FROM audit_events WHERE draft_id=? ORDER BY id ASC').all(draftId).map(event=>{
+            let detail={};
+            try{detail=JSON.parse(event.detailJson||'{}');}catch{detail={};}
+            return {id:event.id,actorWallet:event.actorWallet,action:event.action,detail,createdAt:event.createdAt};
+          });
+          return send(200,{draft,revisions,reviews,auditEvents});
         }
 
         // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft
