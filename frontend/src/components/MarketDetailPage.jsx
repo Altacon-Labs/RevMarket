@@ -49,9 +49,7 @@ export default function MarketDetailPage({
   client,
   contractId,
   loading = false,
-  authenticated,
   onConnect,
-  onLogin,
   busy,
   now,
   previewMode,
@@ -261,8 +259,6 @@ export default function MarketDetailPage({
     : null;
 
   const isUserConnected = Boolean(address);
-  const isUserSignedIn = Boolean(authenticated);
-  const canPlaceOrder = isUserConnected || isUserSignedIn;
   const walletWritable = networkGuidance ? networkGuidance.writesAllowed : isUserConnected;
   const writesBlocked = isUserConnected && !walletWritable;
 
@@ -524,11 +520,11 @@ export default function MarketDetailPage({
                 />
               </>
             )}
-            {market.status === 0 && closed && !timedOut && (
-              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
+            {isUserConnected && !previewMode && market.status === 0 && closed && !timedOut && (
+              <button type="button" className="button button-secondary market-submit" disabled={busy || writesBlocked} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
             )}
             {canClaim && (
-              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
+              <button type="button" className="button button-primary market-submit" disabled={busy || writesBlocked} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
                 Claim {market.status === 2 ? 'payout' : 'refund'}
               </button>
             )}

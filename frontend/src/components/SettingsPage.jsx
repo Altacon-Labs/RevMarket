@@ -257,13 +257,13 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
 
   return <div className="settings-page">
     <div className="page-heading"><div><p className="eyebrow">PREFERENCES & SECURITY</p><h1>Settings</h1></div></div>
-    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">ACCOUNT</p><h2>RevMarket sign-in</h2><p>Privy keeps your app account separate from Stellar transaction approvals.</p></div><span className={`settings-state${authenticated ? ' is-active' : ''}`}>{authenticated ? 'Signed in' : 'Not signed in'}</span></div><div className="settings-detail-row"><span>Email</span><strong>{email || 'No email linked'}</strong></div><div className="settings-detail-row"><span>Authentication</span><strong>{authEnabled ? 'Privy email and web3 wallet' : 'Unavailable'}</strong></div>{authenticated ? <button className="button button-secondary" onClick={() => onLogout?.()}>Sign out</button> : <button className="button button-secondary" disabled={!authEnabled} onClick={() => onLogin?.()}>Sign in</button>}</section>
+    <section className="settings-section"><div className="settings-section-heading"><div><p className="eyebrow">ACCOUNT</p><h2>RevMarket sign-in</h2><p>Optional app sign-in uses Privy. Browsing, connecting Freighter, and on-chain actions do not require it.</p></div><span className={`settings-state${authenticated ? ' is-active' : ''}`}>{authenticated ? 'Signed in' : 'Not signed in'}</span></div><div className="settings-detail-row"><span>Email</span><strong>{email || 'No email linked'}</strong></div><div className="settings-detail-row"><span>Authentication</span><strong>{authEnabled ? 'Privy email and web3 wallet' : 'Unavailable'}</strong></div>{authenticated ? <button className="button button-secondary" onClick={() => onLogout?.()}>Sign out</button> : <button className="button button-secondary" disabled={!authEnabled} onClick={() => onLogin?.()}>Sign in</button>}</section>
     <section className="settings-section">
       <div className="settings-section-heading">
         <div>
           <p className="eyebrow">STELLAR WALLET</p>
           <h2>Transaction account</h2>
-          <p>Freighter signs transactions on Stellar Testnet only. Sign in to RevMarket before connecting; Privy login does not authorize spending.</p>
+          <p>Connect Freighter directly to identify your Stellar Testnet wallet. Each transaction requires your confirmation and a separate wallet signature.</p>
         </div>
         <span className={`settings-state${address ? (walletWritable ? ' is-active' : ' is-warning') : ''}`}>
           {address ? (walletWritable ? 'Connected' : 'Read-only') : 'Disconnected'}
@@ -282,7 +282,7 @@ export default function SettingsPage({address, busy, authenticated, authEnabled,
         />
       )}
       <div style={{display: 'flex', gap: '8px', flexWrap: 'wrap'}}>
-        {address ? <button className="button button-secondary" disabled={busy} onClick={onDisconnect}>Disconnect Freighter</button> : authenticated && <button className="button button-secondary" disabled={busy} onClick={onConnect}>Connect Freighter</button>}
+        {address ? <button className="button button-secondary" disabled={busy} onClick={onDisconnect}>Disconnect Freighter</button> : <button className="button button-secondary" disabled={busy} onClick={onConnect}>Connect Freighter</button>}
         {!address && onCheckNetwork && (
           <button type="button" className="button button-quiet" disabled={checkingNetwork} onClick={onCheckNetwork}>
             {checkingNetwork ? 'Checking Freighter…' : 'Check Freighter network'}
