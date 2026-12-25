@@ -62,20 +62,25 @@ export async function observeWalletNetwork(deps = {}) {
   }
 }
 
-export async function connect() {
-  const fixture = e2eWallet();
-  const result = fixture ? await fixture.requestAccess() : await requestAccess();
-  if (result.error) throw new Error(`Freighter connection failed: ${result.error}`);
-  if (!result.address) throw new Error('Freighter did not return an account address.');
-  await checkWallet(result.address);
-  return result.address;
+function isAccessDenied(error) {
+  const detail = String(error?.message || error || '').toLowerCase();
+  return detail.includes('declin') || detail.includes('deni') || detail.includes('reject') || detail.includes('cancel');
 }
 
 export async function connectWithNetwork(deps = {}) {
   const api = resolveWalletApi(deps);
   const result = await api.requestAccess();
-  if (!result || result.error || !result.address) {
-    throw new Error('Freighter connection was declined or the extension is unavailable');
+  if (result?.error) {
+    const detail = String(result.error?.message || result.error || 'extension unavailable');
+    if (isAccessDenied(result.error)) {
+      const err = new Error('Wallet access was denied. You can keep browsing in read-only mode. Check Freighter permissions, then select Connect Freighter to retry.');
+      err.code = 'WALLET_ACCESS_DENIED';
+      throw err;
+    }
+    throw new Error(`Freighter connection failed: ${detail}`);
+  }
+  if (!result?.address) {
+    throw new Error('Freighter did not return an account address. Check the extension and retry Connect Freighter.');
   }
   const observed = await observeWalletNetwork(deps);
   return {address: result.address, observed};
