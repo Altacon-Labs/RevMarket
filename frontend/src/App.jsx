@@ -17,6 +17,7 @@ import StatsBar from './components/StatsBar.jsx';
 import PositionTable from './components/PositionTable.jsx';
 import MarketGrid from './components/MarketGrid.jsx';
 import CreateMarketModal from './components/CreateMarketModal.jsx';
+import TourModal from './components/TourModal.jsx';
 import MarketDetailPage from './components/MarketDetailPage.jsx';
 import ProfilePage from './components/ProfilePage.jsx';
 import SettingsPage from './components/SettingsPage.jsx';
@@ -95,6 +96,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const [promptDismissed, setPromptDismissed] = useState(false);
   const [activitySession, setActivitySession] = useState(null);
   const [positionCoverage, setPositionCoverage] = useState({complete: true, hasGaps: false, extraCount: 0});
+  const [tourOpen, setTourOpen] = useState(() => !isTourSeen());
 
   useEffect(() => {
     let active = true;
@@ -581,7 +583,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   return <div className="app-shell">
     <Header address={address} busy={busy} previewMode={previewMode} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} search={search} onSearch={setSearch} sidebarCollapsed={sidebarCollapsed} onToggleSidebar={() => setSidebarCollapsed(value => !value)} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onLogin={onLogin} onLogout={logoutApp} authenticated={authenticated} authEnabled={privyEnabled && ready} onActivity={() => navigate('activity')} onCreate={() => setShowCreate(true)} notifications={notifications} onNavigate={navigate} />
     <div className={`workspace${sidebarCollapsed ? ' is-sidebar-collapsed' : ''}`}>
-      <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} />
+      <Sidebar activePage={activePage} counts={counts} collapsed={sidebarCollapsed} address={address} onNavigate={navigate} canReviewQueue={Boolean(activitySession?.canReviewQueue)} onTour={() => setTourOpen(true)} />
       <main className="main-content">
         {authenticated && !address && !promptDismissed && (
           <div
