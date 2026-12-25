@@ -83,6 +83,7 @@ export async function collectEvidenceV2({binding, adapters, decide, explain, max
   if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length) fail('INVALID_ADAPTER', 'Source ids must be distinct');
   const sources = Object.freeze(await Promise.all(adapters.map(adapter => fetchSourceV2({adapter,
     observationWindow: binding.observationWindow, maxAgeSeconds, fetcher, clock}))));
+  checkDeadline();
   const decision = await decide(sources);
   // Pass a detached, immutable decision: explanation must never alter the outcome.
   let rationale;
