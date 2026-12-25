@@ -1962,6 +1962,36 @@ a {
   line-height: 20px;
 }
 
+.detail-trade-form .amount-input input {
+  flex: 1;
+  width: auto;
+  min-width: 72px;
+}
+
+.legacy-pool-summary,
+.legacy-payout-context {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.legacy-pool-summary .form-note,
+.legacy-payout-context .form-note {
+  line-height: 18px;
+}
+
+.legacy-position-summary {
+  display: grid;
+  gap: 12px;
+}
+
+.legacy-position-summary .position-note {
+  margin: 0;
+}
+
 .page-state {
   display: grid;
   justify-items: start;

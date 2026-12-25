@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from 'react';
 import {Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
 import {createClient, Networks, normalizeMarket, sc} from '../../shared/stellar.mjs';
 import {formatAmount} from '../../shared/amount.mjs';
-import {connect, checkWallet, signer, getExistingAddress} from './lib/wallet.mjs';
+import {connect, checkWallet, signer, getExistingWalletState, connectWithNetwork, watchWallet, requestFreighterTestnetSwitch} from './lib/wallet.mjs';
+import {classifyNetworkDetails, createIdleSwitchRequest, reconcileSwitchRequestWithObservation, buildNetworkGuidance} from './lib/wallet-network.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
@@ -61,6 +62,12 @@ function isClaimable(market, position, now) {
 
 export default function App({privyEnabled = false, ready = false, authenticated = false, user = null, onLogin, onLogout}) {
   const [address, setAddress] = useState('');
+  const [observedNetwork, setObservedNetwork] = useState(() => classifyNetworkDetails(null));
+  const [switchRequest, setSwitchRequest] = useState(createIdleSwitchRequest);
+  const [checkingNetwork, setCheckingNetwork] = useState(false);
+  const networkGuidance = buildNetworkGuidance({address, observed: observedNetwork, switchRequest});
+  const walletWritable = networkGuidance.writesAllowed;
+  const writesBlocked = Boolean(address && !walletWritable);
   const [markets, setMarkets] = useState([]);
   const [positions, setPositions] = useState({});
   const [busy, setBusy] = useState(false);

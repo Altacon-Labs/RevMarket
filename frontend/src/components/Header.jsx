@@ -44,6 +44,8 @@ export default function Header({
   const walletButtonRef = useRef(null);
   const menuButtonRef = useRef(null);
   const location = useLocation();
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const observedLabel = networkGuidance?.observedLabel || "Unknown";
 
   useEffect(() => {
     setMenuOpen(false);
@@ -284,8 +286,6 @@ export default function Header({
                   </div>
                 </div>
               )}
-            </>;
-          })()}
         </div>
 
         <div className="menu-wrap">

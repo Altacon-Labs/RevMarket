@@ -215,7 +215,7 @@ export function buildTransactionIntent(request = {}, context = {}) {
     const consequences = [
       `Transfers ${formatAmount(amountUnits)} XLM from ${shortAddress(source)} to the market contract.`,
       `The stake joins the ${sideLabel} pool and is held by the contract until settlement or a timeout refund. It cannot be withdrawn early.`,
-      `If the market resolves against ${sideLabel}, you lose the full stake. If your side wins, the legacy proportional payout is estimated at ${formatAmount(estimatedPayout)} XLM before later stakes change the pool.`,
+      `If the market resolves against ${sideLabel}, you lose the full stake. If your side wins, the current legacy proportional estimate is ${formatAmount(estimatedPayout)} XLM (${estimatedPayout.toString()} base units, rounded down); later stakes before close can change final payout.`,
       'The contract allows one position per market; a duplicate stake from the same account is rejected.',
     ];
     return {

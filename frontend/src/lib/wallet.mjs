@@ -62,15 +62,6 @@ export async function observeWalletNetwork(deps = {}) {
   }
 }
 
-export async function connect() {
-  const fixture = e2eWallet();
-  const result = fixture ? await fixture.requestAccess() : await requestAccess();
-  if (result.error) throw new Error(`Freighter connection failed: ${result.error}`);
-  if (!result.address) throw new Error('Freighter did not return an account address.');
-  await checkWallet(result.address);
-  return result.address;
-}
-
 export async function connectWithNetwork(deps = {}) {
   const api = resolveWalletApi(deps);
   const result = await api.requestAccess();
@@ -188,4 +179,11 @@ export function signer(address, deps = {}) {
     if (result.signerAddress && result.signerAddress !== address) throw new Error('Wallet signer changed');
     return result.signedTxXdr;
   };
+}
+
+export async function checkWallet(address, deps = {}) {
+  const api = resolveWalletApi(deps);
+  const account = await api.getAddress();
+  const network = await api.getNetworkDetails();
+  return assertWritableWallet({expectedAddress: address, account, network});
 }
