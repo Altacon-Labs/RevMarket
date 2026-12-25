@@ -12,7 +12,7 @@ const pages = {
     sections: [
       ['Browse markets (read-only)', 'Use the market categories or search to find a question. Market browsing and contract reads work without a wallet, and remain safely read-only if Freighter is connected on another network.'],
       ['Stellar Testnet requirement & Freighter switching', 'RevMarket operates on Stellar Testnet only — Mainnet and real funds are blocked. Freighter does not let web apps silently switch your network: open the Freighter extension, go to Settings or the network menu, select Test Net (Stellar Testnet), and click "Check Freighter network". A requested switch is never treated as active until Freighter reports Stellar Testnet back to the app.'],
-      ['Sign in or connect a wallet', 'Privy sign-in creates a RevMarket account using email OTP or supported web3 wallets. Freighter is a separate connection used to sign Stellar Testnet transactions and optional off-chain sessions.'],
+      ['Connect Freighter', 'No app sign-in is required. Connect Freighter to identify your Stellar Testnet wallet; connecting does not sign a transaction. Optional Privy sign-in and the activity profile are separate from on-chain actions.'],
       ['Take a position', 'On a deployed Testnet market, choose YES or NO, enter a test XLM amount, and review the transaction in Freighter. Writes are blocked whenever Freighter reports an unsupported or unreadable network.'],
       ['Resolution and claims', 'Markets are resolved by the configured operator. If the resolution deadline expires, eligible positions may claim a refund according to the contract.'],
     ],

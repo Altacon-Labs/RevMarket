@@ -45,9 +45,9 @@ test('creator modal exposes status-aware submit, withdraw and resubmit actions',
 });
 
 test('creator modal saves then submits the exact stored revision', () => {
-  assert.match(modal, /const next = await persistDraft\(\);/);
+  assert.match(modal, /const next = await persistDraft\(current\);/);
   assert.match(modal, /await submitDraft\(next\.draftId\)/);
-  assert.match(modal, /expectedRevisionId: savedDraft\.revisionId/);
+  assert.match(modal, /expectedRevisionId = savedDraft\?\.revisionId/);
   assert.match(modal, /getDraft\(next\.draftId\)/);
   assert.match(modal, /formFromDraftRevision\(revision\)/);
   assert.match(modal, /draftFieldErrors\(err\)/);
@@ -70,7 +70,7 @@ test('creator modal shows equality/boundary truth tables and blocks ambiguous eq
   assert.match(modal, /<table/);
   assert.match(modal, /do not change contract resolution semantics/);
   const submitStart = modal.indexOf('async function submitForReview()');
-  const persistCall = modal.indexOf('const next = await persistDraft();', submitStart);
+  const persistCall = modal.indexOf('const next = await persistDraft(current);', submitStart);
   const equalityCheck = modal.indexOf('validateEqualityRule(draftForm.equalityRule)', submitStart);
   assert.ok(equalityCheck > submitStart && equalityCheck < persistCall);
 });

@@ -84,6 +84,30 @@ async function binding(kind = 'price') {
   return {...fixture, observationWindow: window};
 }
 
+test('collector includes optional resolver explanation without permitting decision mutation', async () => {
+  const options = {binding: await binding(), adapters: [adapter], maxAgeSeconds: 60,
+    fetcher: fetchBody(payload), clock: () => retrievedAt,
+    decide: () => ({kind: 'price', outcome: 'yes', value: payload.price, sourceIds: [adapter.id]})};
+  const plain = await collectEvidenceV2(options);
+  assert.equal(Object.hasOwn(plain.payload, 'rationale'), false);
+  const explained = await collectEvidenceV2({...options, explain: async (sources, decision) => {
+    assert.equal(sources[0].id, adapter.id);
+    assert.throws(() => { decision.outcome = 'no'; }, TypeError);
+    assert.throws(() => { decision.sourceIds.push('forged'); }, TypeError);
+    return {summary: 'Configured source satisfies the rule.', sourceIds: [adapter.id]};
+  }});
+  assert.equal(parseEvidenceV2Bytes(explained.bytes).payload.rationale.summary, 'Configured source satisfies the rule.');
+  assert.deepEqual(explained.payload.decision, plain.payload.decision);
+  assert.notEqual(explained.digest, plain.digest);
+  const stale = await collectEvidenceV2({...options, binding: {...options.binding, rationale: {summary: 'stale'}}});
+  assert.deepEqual(stale.bytes, plain.bytes);
+  for (const explain of [() => undefined, () => ({summary: 'Text', sourceIds: ['forged']})]) {
+    await assert.rejects(collectEvidenceV2({...options, explain}));
+  }
+  await rejects(collectEvidenceV2({...options, explain: 'bad'}), 'INVALID_ADAPTER');
+  await assert.rejects(collectEvidenceV2({...options, explain: () => { throw new Error('explanation failed'); }}), /explanation failed/);
+});
+
 test('collection persists provenance through canonical v2 bytes for price and event decisions', async () => {
   for (const kind of ['price', 'event']) {
     const value = kind === 'price' ? '10000000000' : {outcome: 1, confidence: 9000};

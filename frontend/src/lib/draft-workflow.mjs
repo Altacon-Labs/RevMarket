@@ -2,6 +2,8 @@
 // Backend validation remains authoritative; these helpers provide immediate,
 // field-specific feedback and keep UTC handling consistent in the client.
 
+import {WITHDRAWAL_VS_MODERATION_COPY} from '../../../shared/lifecycle-moderation.mjs';
+
 const SECONDS_PER_DAY = 86400;
 
 export async function fetchRulesDigest(draftId, apiBase = '/api') {
@@ -255,14 +257,22 @@ export function getDraftActionAvailability(status) {
         canSave: false,
         canSubmit: false,
         canWithdraw: true,
-        reason: 'This proposal is submitted. Withdraw it before editing or resubmitting.',
+        reason: 'This unpublished proposal is submitted. Withdraw it to return to draft before editing or resubmitting (this does not affect any on-chain market).',
       };
     case 'approved':
       return {
         canSave: false,
         canSubmit: false,
         canWithdraw: true,
-        reason: 'This proposal is approved. Withdraw it before making a new revision.',
+        reason: 'This unpublished proposal is approved. Withdraw it before making a new revision; any pending publication intent will be invalidated.',
+      };
+    case 'confirmed':
+    case 'deployed':
+      return {
+        canSave: false,
+        canSubmit: false,
+        canWithdraw: false,
+        reason: WITHDRAWAL_VS_MODERATION_COPY.deployedWithdrawalBlocked,
       };
     case 'rejected':
       return {
@@ -281,8 +291,9 @@ export function getDraftActionAvailability(status) {
     case 'draft':
     case undefined:
     case null:
-    default:
       return {canSave: true, canSubmit: true, canWithdraw: false, reason: ''};
+    default:
+      return {canSave: false, canSubmit: false, canWithdraw: false, reason: 'This proposal status does not allow changes.'};
   }
 }
 
