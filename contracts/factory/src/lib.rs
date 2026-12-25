@@ -293,13 +293,13 @@ impl RevMarketFactory {
         let mut salt_preimage = Bytes::new(&e);
         salt_preimage.append(&e.ledger().network_id().to_xdr(&e));
         salt_preimage.append(&e.current_contract_address().to_xdr(&e));
-        salt_preimage.append(&creator.to_xdr(&e));
-        salt_preimage.append(&reviewer.to_xdr(&e));
+        salt_preimage.append(&creator.clone().to_xdr(&e));
+        salt_preimage.append(&reviewer.clone().to_xdr(&e));
         salt_preimage.append(&reviewer_epoch.to_xdr(&e));
         salt_preimage.append(&version.to_xdr(&e));
-        salt_preimage.append(&wasm_hash.to_xdr(&e));
-        salt_preimage.append(&nonce.to_xdr(&e));
-        salt_preimage.append(&params_hash.to_xdr(&e));
+        salt_preimage.append(&wasm_hash.clone().to_xdr(&e));
+        salt_preimage.append(&nonce.clone().to_xdr(&e));
+        salt_preimage.append(&params_hash.clone().to_xdr(&e));
         let salt: BytesN<32> = e.crypto().sha256(&salt_preimage).into();
 
         #[cfg(not(test))]

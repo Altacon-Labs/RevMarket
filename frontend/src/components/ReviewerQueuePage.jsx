@@ -4,9 +4,13 @@ import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import TimestampContext from './TimestampContext.jsx';
 import {getCurrentSession, getDraft, getReviewQueue, submitReview} from '../lib/backend.mjs';
 import {
+  CHANGE_REQUEST_REASON_CATEGORIES,
+  CHANGE_REQUEST_REASON_MAX_LENGTH,
+  CHANGE_REQUEST_REASON_MIN_LENGTH,
   buildReviewPayload,
   decisionAvailability,
   decisionErrorFeedback,
+  formatReviewDecision,
   formatUtcSeconds,
   revisionRuleSummary,
 } from '../lib/review-workflow.mjs';
@@ -37,6 +41,7 @@ export default function ReviewerQueuePage() {
   const [queue, setQueue] = useState([]);
   const [selected, setSelected] = useState(null);
   const [decision, setDecision] = useState('');
+  const [reasonCategory, setReasonCategory] = useState('');
   const [reason, setReason] = useState('');
   const [expiryInput, setExpiryInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -94,6 +99,7 @@ export default function ReviewerQueuePage() {
       if (!revision || !result?.draft) throw new Error('This queue item has no readable saved revision.');
       setSelected({draft: result.draft, revision, reviews: result.reviews || []});
       setDecision('');
+      setReasonCategory('');
       setReason('');
       setExpiryInput('');
     } catch (err) {
@@ -109,7 +115,14 @@ export default function ReviewerQueuePage() {
     if (!selected) return;
     let payload;
     try {
-      payload = buildReviewPayload({decision, reason, expiryInput, expectedRevisionId: selected.revision.id});
+      payload = buildReviewPayload({
+        decision,
+        reason,
+        reasonCategory: decision === 'changes_requested' ? reasonCategory : '',
+        expiryInput,
+        expectedRevisionId: selected.revision.id,
+        requireReasonCategory: decision === 'changes_requested',
+      });
     } catch (err) {
       setError(err.message);
       return;
@@ -135,6 +148,13 @@ export default function ReviewerQueuePage() {
   }
 
   const availability = decisionAvailability(session, selected?.draft || {});
+  const selectedRevisionReviews = selected
+    ? (selected.reviews || [])
+      .filter(item => item.revisionId === selected.revision.id)
+      .map(formatReviewDecision)
+    : [];
+  const selectedCategory = CHANGE_REQUEST_REASON_CATEGORIES.find(entry => entry.id === reasonCategory) || null;
+  const trimmedReasonLength = reason.trim().length;
   const filteredQueue = queue.filter(item => (
     statusFilter === 'all' ||
     (statusFilter === 'pending' ? item.status === 'submitted' : item.status === statusFilter)
@@ -204,18 +224,75 @@ export default function ReviewerQueuePage() {
           {!selected && <p className="form-note" role="status">Select a queued draft to load its saved rules.</p>}
           {selected && <>
             <RevisionRules revision={selected.revision} />
+            {selectedRevisionReviews.length > 0 && (
+              <section aria-label="Decisions on this revision" className="form-note" style={{display: 'grid', gap: '6px', padding: '10px 12px'}}>
+                <strong style={{color: '#f2f4f6'}}>Decisions on revision #{selected.revision.revisionNumber}</strong>
+                {selectedRevisionReviews.map((review, index) => (
+                  <div key={review.id ?? index} style={{display: 'grid', gap: '2px'}}>
+                    <p className="form-note" style={{margin: 0}}>
+                      <span className="status-pill">{statusLabel(review.decision)}</span>
+                      {review.reasonCategoryLabel && <> · <strong>{review.reasonCategoryLabel}</strong></>}
+                    </p>
+                    {review.reason && <p className="form-note" style={{margin: 0, whiteSpace: 'pre-wrap'}}>{review.reason}</p>}
+                  </div>
+                ))}
+              </section>
+            )}
             {availability.reason && <p className="form-note" role="status">{availability.reason}</p>}
             <form className="dialog-form" onSubmit={submitDecision} style={{padding: 0}}>
               <label>Decision
-                <select value={decision} onChange={event => setDecision(event.target.value)} disabled={!availability.canDecide || busy}>
+                <select
+                  value={decision}
+                  onChange={event => {
+                    const nextDecision = event.target.value;
+                    setDecision(nextDecision);
+                    if (nextDecision !== 'changes_requested') setReasonCategory('');
+                  }}
+                  disabled={!availability.canDecide || busy}
+                >
                   <option value="">Choose a decision…</option>
                   <option value="changes_requested">Request changes</option>
                   <option value="rejected">Reject</option>
                   <option value="approved">Approve</option>
                 </select>
               </label>
-              <label>Reason
-                <textarea rows="3" value={reason} onChange={event => setReason(event.target.value)} disabled={!availability.canDecide || busy} style={{width: '100%', resize: 'vertical'}} placeholder="Explain the decision for the creator." />
+              {decision === 'changes_requested' && (
+                <label>Reason category
+                  <select
+                    aria-label="Reason category"
+                    value={reasonCategory}
+                    onChange={event => setReasonCategory(event.target.value)}
+                    disabled={!availability.canDecide || busy}
+                    required
+                  >
+                    <option value="">Choose a reason category…</option>
+                    {CHANGE_REQUEST_REASON_CATEGORIES.map(category => (
+                      <option key={category.id} value={category.id}>{category.label}</option>
+                    ))}
+                  </select>
+                  {selectedCategory && (
+                    <span className="form-note" style={{margin: 0}}>{selectedCategory.description}</span>
+                  )}
+                </label>
+              )}
+              <label>{decision === 'changes_requested' ? 'Specific explanation' : 'Reason'}
+                <textarea
+                  rows="3"
+                  value={reason}
+                  onChange={event => setReason(event.target.value)}
+                  disabled={!availability.canDecide || busy}
+                  maxLength={decision === 'changes_requested' ? CHANGE_REQUEST_REASON_MAX_LENGTH : undefined}
+                  required={decision === 'changes_requested'}
+                  style={{width: '100%', resize: 'vertical'}}
+                  placeholder={decision === 'changes_requested'
+                    ? `Explain what must change on revision #${selected.revision.revisionNumber} (minimum ${CHANGE_REQUEST_REASON_MIN_LENGTH} characters).`
+                    : 'Explain the decision for the creator.'}
+                />
+                {decision === 'changes_requested' && (
+                  <span className="form-note" style={{margin: 0}}>
+                    {trimmedReasonLength}/{CHANGE_REQUEST_REASON_MIN_LENGTH} min characters (max {CHANGE_REQUEST_REASON_MAX_LENGTH}). Exact text is preserved in audit history.
+                  </span>
+                )}
               </label>
               {decision === 'approved' && <label>Approval expiry (UTC)
                 <input type="datetime-local" value={expiryInput} onChange={event => setExpiryInput(event.target.value)} disabled={!availability.canDecide || busy} />

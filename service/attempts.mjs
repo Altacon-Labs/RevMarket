@@ -1,9 +1,14 @@
 import { DatabaseSync } from 'node:sqlite';
+import { EvidenceRecoveryError } from './evidence-store.mjs';
 
 const terminal = new Set(['confirmed', 'failed', 'expired']);
 
 export function createAttemptStore(path) {
   const db = new DatabaseSync(path);
+  db.exec('PRAGMA busy_timeout=3000;');
+  if (path !== ':memory:') {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+  }
   db.exec(`CREATE TABLE IF NOT EXISTS settlement_attempts (
     network TEXT NOT NULL, contract TEXT NOT NULL, market INTEGER NOT NULL,
     hash TEXT NOT NULL, signed_xdr TEXT NOT NULL, evidence_hash TEXT NOT NULL,
@@ -16,19 +21,81 @@ export function createAttemptStore(path) {
     last_error TEXT, state TEXT NOT NULL DEFAULT 'scheduled',
     PRIMARY KEY(network, contract, market)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS evidence_commitments (
+    network TEXT NOT NULL, contract TEXT NOT NULL, market INTEGER NOT NULL,
+    evidence_hash TEXT NOT NULL, method TEXT NOT NULL, created_at INTEGER NOT NULL,
+    PRIMARY KEY(network, contract, market)
+  )`);
   const retryDelay = failures => Math.min(300, 5 * (2 ** Math.max(0, failures - 1)));
   return {
     get(network, contract, market) {
       return db.prepare('SELECT * FROM settlement_attempts WHERE network=? AND contract=? AND market=?').get(network, contract, market);
     },
+    getEvidenceCommitment(network, contract, market) {
+      return db.prepare('SELECT * FROM evidence_commitments WHERE network=? AND contract=? AND market=?').get(network, contract, market);
+    },
+    commitEvidence({ network, contract, market, evidenceHash, method, createdAt = Math.floor(Date.now() / 1000) }) {
+      if (typeof evidenceHash !== 'string' || evidenceHash.trim() === '') {
+        throw new EvidenceRecoveryError('INVALID_ARGUMENT', 'evidenceHash must be a non-empty string');
+      }
+      if (typeof method !== 'string' || method.trim() === '') {
+        throw new EvidenceRecoveryError('INVALID_ARGUMENT', 'method must be a non-empty string');
+      }
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const existingAttempt = this.get(network, contract, market);
+        if (existingAttempt && existingAttempt.evidence_hash !== evidenceHash) {
+          throw new EvidenceRecoveryError(
+            'EVIDENCE_DIGEST_CONFLICT',
+            `Market ${market} already has attempt bound to evidence digest ${existingAttempt.evidence_hash}; refusing to bind ${evidenceHash}`,
+            { digest: existingAttempt.evidence_hash, conflictingDigest: evidenceHash },
+          );
+        }
+        const before = this.getEvidenceCommitment(network, contract, market);
+        if (before) {
+          if (before.evidence_hash !== evidenceHash || before.method !== method) {
+            throw new EvidenceRecoveryError(
+              'EVIDENCE_DIGEST_CONFLICT',
+              `Market ${market} already committed evidence digest ${before.evidence_hash} (${before.method}); refusing to bind ${evidenceHash} (${method})`,
+              { digest: before.evidence_hash, conflictingDigest: evidenceHash },
+            );
+          }
+          db.exec('COMMIT');
+          return { created: false, commitment: before };
+        }
+        db.prepare('INSERT INTO evidence_commitments(network, contract, market, evidence_hash, method, created_at) VALUES(?,?,?,?,?,?)')
+          .run(network, contract, market, evidenceHash, method, createdAt);
+        const commitment = this.getEvidenceCommitment(network, contract, market);
+        db.exec('COMMIT');
+        return { created: true, commitment };
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    },
     begin(attempt) {
-      db.prepare(`INSERT INTO settlement_attempts VALUES(?,?,?,?,?,?,?,'prepared',?)
-        ON CONFLICT(network,contract,market) DO NOTHING`).run(
-        attempt.network, attempt.contract, attempt.market, attempt.hash, attempt.signedXdr,
-        attempt.evidenceHash, attempt.sequence, Math.floor(Date.now()/1000));
-      const existing = this.get(attempt.network, attempt.contract, attempt.market);
-      if (existing.hash !== attempt.hash) return {created:false, attempt:existing};
-      return {created:true, attempt:existing};
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const commitment = this.getEvidenceCommitment(attempt.network, attempt.contract, attempt.market);
+        if (commitment && commitment.evidence_hash !== attempt.evidenceHash) {
+          throw new EvidenceRecoveryError(
+            'EVIDENCE_DIGEST_CONFLICT',
+            `Market ${attempt.market} committed evidence digest ${commitment.evidence_hash}; refusing attempt with ${attempt.evidenceHash}`,
+            { digest: commitment.evidence_hash, conflictingDigest: attempt.evidenceHash },
+          );
+        }
+        db.prepare(`INSERT INTO settlement_attempts VALUES(?,?,?,?,?,?,?,'prepared',?)
+          ON CONFLICT(network,contract,market) DO NOTHING`).run(
+          attempt.network, attempt.contract, attempt.market, attempt.hash, attempt.signedXdr,
+          attempt.evidenceHash, attempt.sequence, Math.floor(Date.now() / 1000));
+        const existing = this.get(attempt.network, attempt.contract, attempt.market);
+        db.exec('COMMIT');
+        if (existing.hash !== attempt.hash) return { created: false, attempt: existing };
+        return { created: true, attempt: existing };
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
     },
     update(network, contract, market, status) {
       db.prepare('UPDATE settlement_attempts SET status=? WHERE network=? AND contract=? AND market=?')

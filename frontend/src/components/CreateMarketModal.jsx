@@ -4,6 +4,7 @@ import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
 import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import TimestampContext from './TimestampContext.jsx';
 import AiSuggestionDiff from './AiSuggestionDiff.jsx';
+import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
   aiAssistSourceForm,
@@ -208,12 +209,17 @@ export default function CreateMarketModal({
   address,
   isWalletCurrent = () => true,
   escrow = null,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   onClose,
   onCreate,
   fixtureMode: fixtureModeProp,
   collateralAllowlist,
   initialDraft = null,
 }) {
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const writesBlocked = Boolean(address && !walletWritable);
   const config = resolveModalCollateralConfig({
     fixtureMode: fixtureModeProp,
     collateralAllowlist,
@@ -243,8 +249,6 @@ export default function CreateMarketModal({
   const [savingDraft, setSavingDraft] = useState(false);
   const [draftSaved, setDraftSaved] = useState(false);
   const [selectedCollateral, setSelectedCollateral] = useState(() => config.initialCollateral);
-
-  // ---- Draft / AI state ----
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
   const [rulesDigest, setRulesDigest] = useState(null);
   const [rulesDigestLoading, setRulesDigestLoading] = useState(false);
@@ -1006,6 +1010,10 @@ export default function CreateMarketModal({
     event.preventDefault();
     setError('');
     setUploadFailed(false);
+    if (writesBlocked) {
+      setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet before creating a market.');
+      return;
+    }
     const formEl = event.currentTarget;
     const data = new FormData(formEl);
     try {
@@ -1014,7 +1022,7 @@ export default function CreateMarketModal({
       if (imageFile && imageFile.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
       await onCreate({
         kind,
-        category: category || 'general',
+        category: data.get('category') || 'general',
         question: data.get('question'),
         asset: data.get('asset'),
         target: data.get('target'),
@@ -1116,7 +1124,7 @@ export default function CreateMarketModal({
                 type="button"
                 className="button button-secondary"
                 aria-busy={aiLoading}
-                disabled={aiLoading || busy || !address || !resolvedCollateral.available || !draftIsEditable}
+                disabled={aiLoading || busy || writesBlocked || !address || !resolvedCollateral.available || !draftIsEditable}
                 onClick={() => handleAiAssist()}
                 style={{whiteSpace: 'nowrap'}}
               >
@@ -1133,7 +1141,7 @@ export default function CreateMarketModal({
               <button
                 type="button"
                 className="button button-secondary"
-                disabled={savingDraft || draftBusy || busy}
+                disabled={savingDraft || draftBusy || busy || writesBlocked}
                 onClick={handleSaveOverConflict}
               >
                 Save my version as revision {nextRevisionNumber}
@@ -1333,23 +1341,31 @@ export default function CreateMarketModal({
             ? <>Stakes in this market are escrowed in <strong>{escrow.label}</strong> (contract {escrow.contractId}), set by the deployed market contract. The proposal collateral above is saved with drafts only.</>
             : 'Reading the escrow asset from the market contract…')}
         </p>}
+        {writesBlocked && (
+          <NetworkGuidanceBanner
+            guidance={networkGuidance}
+            checkingNetwork={checkingNetwork}
+            onCheckNetwork={onCheckNetwork}
+            variant="compact"
+          />
+        )}
         {error && <p className="form-error" role="alert">{error}</p>}
-        {uploadFailed && <button type="button" className="button button-secondary" disabled={busy} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
+        {uploadFailed && <button type="button" className="button button-secondary" disabled={busy || writesBlocked} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
         <div className="dialog-actions" style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
           <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || !draftAvailability.canSave} onClick={persistDraft}>
+          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSave} onClick={persistDraft}>
             {draftBusy ? 'Saving…' : savedDraft ? 'Save revision' : 'Save draft'}
           </button>
-          <button type="button" className="button button-primary" disabled={draftBusy || busy || previewMode || !draftAvailability.canSubmit} onClick={submitForReview}>
+          <button type="button" className="button button-primary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSubmit} onClick={submitForReview}>
             {savedDraft?.status === 'changes_requested' ? 'Save & resubmit' : 'Submit for review'}
           </button>
           {draftAvailability.canWithdraw && (
-            <button type="button" className="button button-quiet" disabled={draftBusy || busy || previewMode} onClick={withdrawProposal}>Withdraw proposal</button>
+            <button type="button" className="button button-quiet" disabled={draftBusy || busy || previewMode || writesBlocked} onClick={withdrawProposal}>Withdraw proposal</button>
           )}
         </div>
         {!draftAvailability.canSubmit && draftAvailability.reason && <p className="form-note" role="status">{draftAvailability.reason}</p>}
         <p className="form-note">Reviewed submissions are saved off-chain first. &ldquo;Create on testnet&rdquo; remains the separate direct on-chain action.</p>
-        <div className="dialog-actions"><button className="button button-primary" disabled={busy || previewMode || !escrow?.label}>{previewMode ? 'Preview only' : busy ? 'Submitting…' : 'Create on testnet'}</button></div>
+        <div className="dialog-actions"><button className="button button-primary" aria-disabled={writesBlocked || undefined} disabled={busy || previewMode || !escrow?.label}>{previewMode ? 'Preview only' : writesBlocked ? 'Switch Freighter to Testnet' : busy ? 'Submitting…' : 'Create on testnet'}</button></div>
       </form>
     </section>
   </div>;
