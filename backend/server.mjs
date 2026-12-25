@@ -51,6 +51,7 @@ const server = createApi({
   aiConfig: config.aiConfig,
   contractId,
   staleAfterSeconds,
+  evidenceDir: (process.env.EVIDENCE_DIR || '').trim(),
   ...rateOptions,
 });
 const shutdown = createGracefulShutdown({

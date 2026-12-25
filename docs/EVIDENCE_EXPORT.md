@@ -77,13 +77,15 @@ certutil -hashfile <digest>.json SHA256          # Windows
 Get-FileHash <digest>.json -Algorithm SHA256     # Windows PowerShell (prints uppercase hex)
 ```
 
-Do not open and re-save the file in an editor first. Any change to whitespace, key order or line endings changes the hash. Once the in-browser verifier (issue #14) is available, it performs the same comparison and also checks that the file's contract ID, market ID, question and close time match the selected market.
+Do not open and re-save the file in an editor first. Any change to whitespace, key order or line endings changes the hash. The in-browser verifier on the market page performs the same comparison and also checks that the file's contract ID, market ID, question and close time match the selected market.
+
+Point recipients to [EVIDENCE_USER_GUIDE.md](EVIDENCE_USER_GUIDE.md) for the full steps, including how to find the digest and what a missing or mismatched result means.
 
 Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.
 
 ## Limitations
 
-- Evidence remains operator-held. If the worker's file is lost, it cannot be recovered from chain; only the digest is on chain.
+- Evidence remains operator-held. If the worker's file is lost, it cannot be recovered from chain; only the digest is on chain. See [EVIDENCE_RETENTION_BACKUP.md](EVIDENCE_RETENTION_BACKUP.md) for retention, backup, restore drill (`npm run evidence:drill`), and deletion procedures.
 - Hard links inside the evidence root are treated as regular files. Keep the root writable only by the worker account.
 - Hard links require the output directory to be on a filesystem that supports them (NTFS, ext4, APFS and similar). FAT/exFAT drives and some network shares fail with `LINK_FAILED`; export to a local disk first and copy the file from there.
 - Only top-level keys and v1 field types are validated. The content of each observation is exported as recorded, since it is part of the committed bytes.

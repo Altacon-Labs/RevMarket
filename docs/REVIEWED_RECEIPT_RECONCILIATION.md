@@ -53,18 +53,18 @@ Add one indexed table (DB or JSON file, matching current backend style):
 
 ```
          ┌──────────────┐       sign       ┌──────────────────────┐
-  start ─▶ awaiting_signing ────────────▶ │ awaiting_confirmation│
+  start ─> awaiting_signing ────────────> │ awaiting_confirmation│
          └──────────────┘                 └──────────┬───────────┘
                 │                                    │ matching event
                 │ creator cancels                    ▼
                 ▼                              ┌───────────┐
-          cancelled                             │ deployed  │ ◀── terminal
+          cancelled                             │ deployed  │ <-- terminal
                                                └───────────┘
                                                     ▲
          non-matching event / unknown factory ──────┤
                                                     │
-         approval already consumed ──▶ stale_approval
-         event with no local intent  ──▶ unknown_receipt
+         approval already consumed ──> stale_approval
+         event with no local intent  ──> unknown_receipt
 ```
 
 Terminal transitions:
