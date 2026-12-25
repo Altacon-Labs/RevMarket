@@ -2,7 +2,8 @@ import {useEffect, useRef, useState} from 'react';
 import {Navigate, Route, Routes, useLocation, useNavigate} from 'react-router-dom';
 import {createClient, Networks, normalizeMarket, sc} from '../../shared/stellar.mjs';
 import {formatAmount} from '../../shared/amount.mjs';
-import {connect, checkWallet, signer, getExistingAddress} from './lib/wallet.mjs';
+import {connect, checkWallet, signer, getExistingWalletState, connectWithNetwork, watchWallet, requestFreighterTestnetSwitch} from './lib/wallet.mjs';
+import {classifyNetworkDetails, createIdleSwitchRequest, reconcileSwitchRequestWithObservation, buildNetworkGuidance} from './lib/wallet-network.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
@@ -61,6 +62,12 @@ function isClaimable(market, position, now) {
 
 export default function App({privyEnabled = false, ready = false, authenticated = false, user = null, onLogin, onLogout}) {
   const [address, setAddress] = useState('');
+  const [observedNetwork, setObservedNetwork] = useState(() => classifyNetworkDetails(null));
+  const [switchRequest, setSwitchRequest] = useState(createIdleSwitchRequest);
+  const [checkingNetwork, setCheckingNetwork] = useState(false);
+  const networkGuidance = buildNetworkGuidance({address, observed: observedNetwork, switchRequest});
+  const walletWritable = networkGuidance.writesAllowed;
+  const writesBlocked = Boolean(address && !walletWritable);
   const [markets, setMarkets] = useState([]);
   const [positions, setPositions] = useState({});
   const [busy, setBusy] = useState(false);
@@ -111,7 +118,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
         }
       } catch {}
     }
-    checkAutoConnect();
+    restoreWallet().catch(() => {});
     return () => { cancelled = true; };
   }, [address]);
 
@@ -219,7 +226,26 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     }
   }
 
-  async function send(method, args) {
+  async function refreshMarket(marketId) {
+    if (!client || !source) return;
+    try {
+      const updatedMarket = {id: marketId, ...normalizeMarket(await client.read(source, 'get_market', [sc.u32(marketId)]))};
+      setMarkets(prev => {
+        const exists = prev.some(m => Number(m.id) === marketId);
+        return exists
+          ? prev.map(m => Number(m.id) === marketId ? updatedMarket : m)
+          : [updatedMarket, ...prev];
+      });
+      if (address) {
+        const updatedPosition = await client.read(source, 'get_position', [sc.u32(marketId), sc.address(address)]);
+        setPositions(prev => ({...prev, [marketId]: updatedPosition}));
+      }
+    } catch {
+      // best-effort; full refresh will catch it
+    }
+  }
+
+  async function send(method, args, marketId = null) {
     if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
     if (!address) throw new Error('Connect Freighter first');
     if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
@@ -233,6 +259,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       setMessage(`Confirmed: ${result.hash}. Activity service unavailable; the transaction remains confirmed.`);
     }
     setLastAction(result.hash);
+    // Always refresh the specific market immediately so direct-link and out-of-50 markets update
+    if (marketId !== null) await refreshMarket(marketId);
     await refresh();
     return result;
   }
@@ -416,6 +444,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   }
 
   async function disconnectWallet() {
+    ++walletRequest.current;
+    setWalletOptIn(false);
     setAddress('');
     setPositions({});
     setObservedNetwork(classifyNetworkDetails(null));

@@ -21,7 +21,7 @@ This document specifies the deterministic v2 settlement evidence package format 
 
 ## Required top-level fields
 
-Every `revmarket.evidence.v2` object must contain **exactly** these 10 top-level properties. Unknown fields at the top level or inside any nested object are rejected with `UNKNOWN_FIELD`.
+Every `revmarket.evidence.v2` object must contain these 10 required top-level properties and may include `rationale` as described below. Other unknown fields at the top level or inside any nested object are rejected with `UNKNOWN_FIELD`.
 
 | Key | Type | Validation rule |
 |---|---|---|
@@ -35,6 +35,29 @@ Every `revmarket.evidence.v2` object must contain **exactly** these 10 top-level
 | `sources` | `array` | Non-empty array (`1..=32`) of unique source records sorted by `id` |
 | `timestamps` | `object` | `{decidedAt, observedAt, packagedAt}` UTC Unix seconds |
 | `version` | `integer` | Fixed literal integer `2` |
+
+### Optional resolver rationale (proposed extension for #143)
+
+`rationale` has exactly two required fields: `summary`, a non-blank well-formed
+Unicode string of at most 2048 UTF-16 code units, and `sourceIds`, a non-empty
+array of at most 32 distinct IDs already present in `sources`. References are
+sorted using the same ordering as decision source references. Text is retained
+exactly, including whitespace; it is not interpreted as rules or an outcome.
+Null, malformed, unknown and incomplete rationale fields are rejected.
+
+The optional `explain(sources, decision)` callback on `collectEvidenceV2` builds
+the rationale after the decision is selected. Its decision argument is a detached
+immutable snapshot. Market binding configuration cannot supply a stale rationale.
+The schema validates the result before returning canonical bytes. Packages without
+rationale retain their existing bytes and fixture digests; older strict v2 readers
+will reject packages with this extension and must be upgraded before it is enabled.
+
+This shape and bound are proposed for maintainer review. Rationale is included in
+the package digest, but this does **not** establish on-chain immutability. The legacy
+runner still emits v1 evidence. Integrating v2 settlement authorization and atomic
+digest commitment (#196/#197), then verified frontend display labeled "Resolver
+explanation" (not independent evidence of truth), remains separate work. Do not
+enable production settlement from this preparatory schema/collector support.
 
 ### `market`
 

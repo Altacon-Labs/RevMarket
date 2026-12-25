@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sc, normalizeMarket, Networks } from '../shared/stellar.mjs';
-import { digest, resolvePrice, resolveEvent } from './policy.mjs';
+import { digest, evaluatePrice, evaluateEvent } from './policy.mjs';
 import { EvidenceRecoveryError, createWorkerEvidenceStore } from './evidence-store.mjs';
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -208,14 +208,32 @@ export async function processMarket({
     }
     let observations;
     let decision;
+    let result;
     if (m.kind === 'Price') {
       observations = await providers.price(m.asset);
-      decision = resolvePrice(observations, closesAt, now()).toString();
+      result = evaluatePrice(observations, closesAt, now());
+    } else {
+      observations = await providers.event(id);
+      result = evaluateEvent(observations, { id, question: m.question, closesAt, now: now() });
+    }
+    if (result.status === 'review') {
+      // Sources disagree or are missing: record what each one said and abstain before any evidence or settlement.
+      const { reasonCode, sources, observations: reviewed, outliers } = result;
+      const record = {
+        version: 1, contractId: contract, marketId: id, question: m.question, closesAt, reasonCode, sources,
+        observations: reviewed, ...(outliers ? { outliers } : {}),
+      };
+      const reviewHash = digest(record);
+      await attemptStore?.recordReview?.({ network, contract, market: id, reviewHash, reasonCode, record, createdAt: now() });
+      emit('worker_settlement_review', { reasonCode: 'sources_need_review', evidenceDigest: reviewHash, errorCode: reasonCode });
+      return 'review';
+    }
+    if (m.kind === 'Price') {
+      decision = result.decision.toString();
       method = 'settle_price';
       args = [sc.i128(decision)];
     } else {
-      observations = await providers.event(id);
-      decision = resolveEvent(observations, { id, question: m.question, closesAt, now: now() });
+      decision = result.decision;
       method = 'settle_event';
       args = [sc.u32(decision.outcome), sc.u32(decision.confidence)];
     }
