@@ -5,6 +5,7 @@ import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import TimestampContext from './TimestampContext.jsx';
 import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 import AiSuggestionDiff from './AiSuggestionDiff.jsx';
+import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
   aiAssistSourceForm,
@@ -29,6 +30,7 @@ import {fetchRulesDigest} from '../lib/draft-workflow.mjs';
 import {BOUNDARY_EXAMPLES, EQUALITY_EXAMPLES, validateEqualityRule} from '../lib/rule-boundaries.mjs';
 import {
   buildDraftPayload,
+  classifyDraftSaveError,
   defaultCloseInput,
   draftFieldErrors,
   formFromDraftRevision,
@@ -228,7 +230,7 @@ export default function CreateMarketModal({
   const {fixtureMode, catalog} = config;
 
   const initialForm = formFromDraftRevision(config.initialDraft || {});
-  const [kind, setKind] = useState('event');
+  const [kind, setKind] = useState(() => initialForm.kind || initialForm.metadata?.kind || 'event');
   const [error, setError] = useState('');
   const [category, setCategory] = useState(() => config.initialDraft?.category || 'Crypto');
   const [uploadFailed, setUploadFailed] = useState(false);
@@ -298,8 +300,12 @@ export default function CreateMarketModal({
     operation.current++;
     cancelAiRequest();
     const initialCollateral = config.initialDraft?.collateral ?? config.initialCollateral;
-    setQuestion(config.initialDraft?.question || '');
-    setCategory(config.initialDraft?.category || 'Crypto');
+    const restored = formFromDraftRevision(config.initialDraft || {});
+    setQuestion(restored.question);
+    setCategory(restored.category || 'Crypto');
+    setKind(restored.kind || restored.metadata?.kind || 'event');
+    setCloses(restored.tradingClose || defaultCloseInput());
+    setDraftForm({...restored, tradingClose: restored.tradingClose || defaultCloseInput()});
     setSelectedCollateral(initialCollateral);
     setSavedRevision(config.initialDraft || null);
     setRulesDigest(null);
@@ -309,14 +315,17 @@ export default function CreateMarketModal({
       draftId: config.initialDraft.id ?? config.initialDraft.draftId,
       status: config.initialDraft.status || 'draft',
       form: aiAssistSourceForm({
-        question: config.initialDraft.question,
-        category: config.initialDraft.category,
+        question: restored.question,
+        category: restored.category || 'Crypto',
         collateral: initialCollateral,
       }),
     } : null);
+    fetchRulesDigestFromBackend(config.initialDraft?.id ?? config.initialDraft?.draftId);
     setAiLoading(false);
     setAiSuggestions(null);
     setAiError(null);
+    setFieldErrors({});
+    setDraftSaved(false);
     setError('');
     setRevisionConflict(null);
   }, [draftKey]);
@@ -452,8 +461,10 @@ export default function CreateMarketModal({
 
   // Build the draft body from the current form state.
   function buildDraftData() {
-    const tradingCloseMs = closes ? new Date(closes).getTime() : 0;
-    const tradingClose = tradingCloseMs > 0 ? Math.floor(tradingCloseMs / 1000) : Math.floor(Date.now() / 1000) + 86400 * 7;
+    const parsedClose = parseUtcInput(closes);
+    const tradingClose = parsedClose !== null
+      ? parsedClose
+      : Math.floor(Date.now() / 1000) + 86400 * 7;
     const sourceList = String(draftForm.sources || '')
       .split('\n')
       .map(s => s.trim())
@@ -468,6 +479,8 @@ export default function CreateMarketModal({
       question: question.trim(),
       category,
       tradingClose,
+      observationTime: parseUtcInput(draftForm.observationTime),
+      resolutionDeadline: parseUtcInput(draftForm.resolutionDeadline),
       yesRule: String(draftForm.yesRule || '').trim(),
       noRule: String(draftForm.noRule || '').trim(),
       equalityRule: String(draftForm.equalityRule || '').trim(),
@@ -476,6 +489,22 @@ export default function CreateMarketModal({
       unavailableDataRule: String(draftForm.unavailableDataRule || '').trim(),
       collateral: selectedCollateral,
       metadata,
+    };
+  }
+
+  function savedRevisionSnapshot(next, pinnedCollateral, draftData) {
+    return {
+      ...(savedRevision || {}),
+      ...draftValues,
+      id: next.draftId,
+      revisionId: next.revisionId,
+      revisionNumber: next.revisionNumber,
+      contentHash: next.contentHash,
+      status: next.status || 'draft',
+      collateral: pinnedCollateral,
+      tradingClose: draftData.tradingClose,
+      observationTime: draftData.observationTime,
+      resolutionDeadline: draftData.resolutionDeadline,
     };
   }
 
@@ -692,6 +721,7 @@ export default function CreateMarketModal({
   function updateDraftField(name, value) {
     setDraftForm(previous => ({...previous, [name]: value}));
     setFieldErrors(previous => ({...previous, [name]: undefined}));
+    setDraftSaved(false);
   }
 
   async function loadDrafts() {
@@ -795,6 +825,11 @@ export default function CreateMarketModal({
           status: 'draft',
           form: sourceForm,
         };
+        // Record the created draft immediately so a retry updates this draft
+        // instead of creating a duplicate when a later step fails.
+        setSavedDraft(next);
+        rememberDraftId(next.draftId);
+        setSelectedDraftId(String(next.draftId));
       } else {
         const updated = await updateDraft(savedDraft.draftId, payload, {
           ...collateralOptions,
@@ -805,7 +840,7 @@ export default function CreateMarketModal({
           revisionId: updated.revisionId,
           revisionNumber: updated.revisionNumber,
           contentHash: updated.contentHash,
-          status: updated.status || 'draft',
+          status: updated.status || savedDraft.status || 'draft',
           form: sourceForm,
         };
       }
@@ -827,8 +862,6 @@ export default function CreateMarketModal({
           currentRevisionNumber: err.body.currentRevisionNumber,
         });
       }
-      setFieldErrors(draftFieldErrors(err));
-      setError(err.message || 'The proposal could not be saved.');
       return null;
     }
   }
@@ -940,6 +973,10 @@ export default function CreateMarketModal({
     }
   }
 
+  const nextRevisionNumber = revisionConflict?.currentRevisionNumber != null
+    ? revisionConflict.currentRevisionNumber + 1
+    : 'next';
+
   return <div className="dialog-backdrop" onMouseDown={event => {if (event.target === event.currentTarget) onClose();}}>
     <section ref={dialogRef} tabIndex={-1} className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
       <div className="dialog-heading">
@@ -973,6 +1010,7 @@ export default function CreateMarketModal({
         {draftsNotice && <p className="form-note" role="status" style={{margin: '6px 0 0'}}>{draftsNotice}</p>}
         {savedDraft && <p className="form-note" role="status" style={{margin: '6px 0 0'}}>
           Editing proposal #{savedDraft.draftId} · revision #{savedDraft.revisionNumber} · status <strong>{savedDraft.status}</strong>
+          {draftSaved && <span style={{color: '#28c881', marginLeft: '8px'}}>Saved</span>}
         </p>}
       </section>
       {sessionNotice && <section className="form-note" aria-label="Backend session recovery" role="status">
@@ -1112,7 +1150,16 @@ export default function CreateMarketModal({
           </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
         <label>Trading close (UTC)
-          <input name="closes" type="datetime-local" required value={closes} onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined}));}} aria-invalid={Boolean(fieldErrors.tradingClose)} aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined} />
+          <input
+            name="closes"
+            type="datetime-local"
+            required
+            value={closes}
+            disabled={!draftIsEditable}
+            onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined})); setDraftSaved(false);}}
+            aria-invalid={Boolean(fieldErrors.tradingClose)}
+            aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined}
+          />
           <UtcInputContext value={closes} />
           <FieldError name="tradingClose" errors={fieldErrors} />
         </label>
@@ -1159,7 +1206,8 @@ export default function CreateMarketModal({
               <FieldError name="equalityRule" errors={fieldErrors} />
             </label>
             <label>Fallback rule <span className="field-optional">Optional</span>
-              <input name="fallbackRule" value={draftForm.fallbackRule || ''} onChange={event => updateDraftField('fallbackRule', event.target.value)} />
+              <input name="fallbackRule" value={draftForm.fallbackRule || ''} onChange={event => updateDraftField('fallbackRule', event.target.value)} aria-invalid={Boolean(fieldErrors.fallbackRule)} aria-describedby={fieldErrors.fallbackRule ? 'fallbackRule-error' : undefined} />
+              <FieldError name="fallbackRule" errors={fieldErrors} />
             </label>
           </div>
           <div className="form-note" aria-label="Equality and boundary examples" style={{fontSize: '12px', lineHeight: '18px', display: 'grid', gap: '6px'}}>
@@ -1200,6 +1248,8 @@ export default function CreateMarketModal({
             <p className="form-note" style={{margin: '4px 0 0', fontSize: '11px', color: '#9aa7b1'}}>This digest is computed from the persisted revision using RFC 8785 canonical JSON. Editing the draft after this preview will invalidate the rules and require a new review before submission.</p>
           </div>
         )}
+        {rulesDigestLoading && <p className="form-note" role="status">Loading canonical rules digest…</p>}
+        {rulesDigestError && <p className="form-error" role="status">{rulesDigestError}</p>}
 
         <DraftReviewSummary
           status={savedDraft?.status}
