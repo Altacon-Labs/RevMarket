@@ -1,11 +1,12 @@
 // Operator command: copy the exact stored evidence bytes for one recorded digest into an existing directory.
-// Usage: node scripts/export-evidence.mjs <digest> --out <dir> [--root <dir>]
+// Usage: node scripts/export-evidence.mjs <digest> --out <dir> [--root <dir>] [--v2]
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { exportEvidence, EvidenceExportError } from '../service/evidence-export.mjs';
+import { exportEvidence, exportEvidenceV2, EvidenceExportError } from '../service/evidence-export.mjs';
 
-const usage = 'Usage: npm run evidence:export -- <digest> --out <dir> [--root <dir>]\n'
-  + 'The evidence root is --root, then EVIDENCE_DIR, then service/evidence/. The output directory must already exist.';
+const usage = 'Usage: npm run evidence:export -- <digest> --out <dir> [--root <dir>] [--v2]\n'
+  + 'The evidence root is --root, then EVIDENCE_DIR, then service/evidence/. The output directory must already exist.\n'
+  + '--v2 selects the revmarket.evidence.v2 export path; omit it for v1 (default).';
 const defaultRoot = fileURLToPath(new URL('../service/evidence/', import.meta.url));
 
 function failWith(code, message) {
@@ -19,7 +20,7 @@ try {
     strict: true,
     allowPositionals: true,
     tokens: true,
-    options: {out: {type: 'string'}, root: {type: 'string'}, help: {type: 'boolean', short: 'h'}},
+    options: {out: {type: 'string'}, root: {type: 'string'}, v2: {type: 'boolean'}, help: {type: 'boolean', short: 'h'}},
   });
   const seen = new Set();
   for (const token of args.tokens) {
@@ -41,7 +42,8 @@ if (args?.values.help) {
   else {
     try {
       const root = values.root ?? (process.env.EVIDENCE_DIR || defaultRoot);
-      const result = await exportEvidence({root, digest: positionals[0], out: values.out});
+      const exportFn = values.v2 ? exportEvidenceV2 : exportEvidence;
+      const result = await exportFn({root, digest: positionals[0], out: values.out});
       console.log(JSON.stringify(result));
     } catch (e) {
       if (e instanceof EvidenceExportError) failWith(e.code, e.message);

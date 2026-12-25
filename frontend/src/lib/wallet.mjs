@@ -16,6 +16,9 @@ const {
   signTransaction,
 } = freighter;
 
+import {hasWalletOptIn, setWalletOptIn} from './wallet-preferences.mjs';
+export {hasWalletOptIn, setWalletOptIn} from './wallet-preferences.mjs';
+
 function e2eWallet() {
   return import.meta.env?.VITE_E2E_TEST_MODE === 'true' && typeof window !== 'undefined'
     ? window.__REVMARKET_E2E__?.wallet || null

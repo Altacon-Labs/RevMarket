@@ -16,6 +16,7 @@
     "lint": "eslint . --ext .js,.mjs,.jsx",
     "test": "node --experimental-sqlite --test tests/*.test.mjs",
     "test:browser": "node --experimental-sqlite scripts/browser-e2e.mjs",
+    "test:browser:session": "node --experimental-sqlite scripts/browser-e2e.mjs --session-recovery-only",
     "backend": "node --experimental-sqlite backend/server.mjs",
     "ingest": "node --experimental-sqlite backend/ingest.mjs",
     "check:icons": "node scripts/check-icons.mjs",
@@ -31,7 +32,9 @@
     "resolve": "npm run resolve --workspace service",
     "demo": "node scripts/demo.mjs",
     "evidence:export": "node scripts/export-evidence.mjs",
-    "evidence:drill": "node scripts/evidence-drill.mjs"
+    "evidence:drill": "node scripts/evidence-drill.mjs",
+    "evidence:worker-drill": "node --experimental-sqlite scripts/worker-recovery-drill.mjs",
+    "providers:health": "node --experimental-sqlite scripts/provider-health.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.1",

@@ -448,6 +448,21 @@ export function createApi(options={}){
         if(route==='GET /api/health')return send(200,{status:'ok',service:'revmarket-api',version:1,network:'testnet',automationEnabled:false});
         return send(200,{status:'ready',service:'revmarket-api'});
       }
+      if(route==='GET /api/status'){
+        let dbReady=false;
+        try{db.prepare('SELECT 1').get();dbReady=true;}catch{}
+        const adminWallet=peekSessionWallet(req);
+        const isSuperAdmin=adminWallet&&superAdmins.has(adminWallet);
+        const networkPolicy=isSuperAdmin
+          ?{role:'super_admin',activeNetwork:'testnet',networks:{testnet:{available:true},mainnet:{available:false,reason:'Mainnet is not deployed or supported by this application.'}}}
+          :null;
+        return send(200,{
+          api:{ready:dbReady,checkedAt:time},
+          network:'testnet',
+          mainnetAvailable:false,
+          ...(networkPolicy?{networkPolicy}:{}),
+        });
+      }
       if(route==='POST /api/auth/challenge'){
         const body=await bodyOf(req);object(body,['wallet']);
         if(typeof body.wallet!=='string' || !StrKey.isValidEd25519PublicKey(body.wallet))throw new ApiError(400,'Valid Stellar G-address required');
@@ -624,7 +639,12 @@ export function createApi(options={}){
             ...inspectRevisionCanonicalRules(r),
           }));
           const reviews=db.prepare('SELECT id,revision_id AS revisionId,reviewer_wallet AS reviewerWallet,decision,reason,reason_category AS reasonCategory,approved_params_hash AS approvedParamsHash,expiry,created_at AS createdAt FROM review_decisions WHERE draft_id=? ORDER BY id DESC').all(draftId);
-          return send(200,{draft,revisions,reviews});
+          const auditEvents=db.prepare('SELECT id,actor_wallet AS actorWallet,action,detail_json AS detailJson,created_at AS createdAt FROM audit_events WHERE draft_id=? ORDER BY id ASC').all(draftId).map(event=>{
+            let detail={};
+            try{detail=JSON.parse(event.detailJson||'{}');}catch{detail={};}
+            return {id:event.id,actorWallet:event.actorWallet,action:event.action,detail,createdAt:event.createdAt};
+          });
+          return send(200,{draft,revisions,reviews,auditEvents});
         }
 
         // GET /api/drafts/:id/rules-digest — get canonical rules digest for a draft

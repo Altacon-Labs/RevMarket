@@ -197,3 +197,162 @@ export function revisionRuleSummary(revision = {}) {
     resolutionDeadline: formatUtcSeconds(revision.resolutionDeadline),
   };
 }
+
+const TIMELINE_STATE_ORDER = ['draft', 'submitted', 'review', 'approved', 'confirmation', 'deployment_receipt'];
+
+function timelineRevisionLabel(revision) {
+  if (!revision) return 'Unknown revision';
+  const num = revision.revisionNumber ?? revision.revision_number ?? revision.id ?? '?';
+  return `Revision #${num}`;
+}
+
+function formatAuditDetail(detail = {}) {
+  if (!detail || typeof detail !== 'object') return '';
+  if (detail.reason) return String(detail.reason);
+  return '';
+}
+
+function findIntentForRevision(intents = [], revisionId) {
+  return (Array.isArray(intents) ? intents : []).find(intent => intent && intent.revisionId === revisionId) || null;
+}
+
+function confirmedReceiptFromIntent(intent) {
+  if (!intent || typeof intent !== 'object') return null;
+  const txHash = typeof intent.txHash === 'string' && intent.txHash ? intent.txHash : null;
+  const marketId = intent.marketId ?? null;
+  const confirmedMarket = intent.confirmedMarket === true;
+  if (!txHash && !confirmedMarket && marketId === null) return null;
+  return {txHash, marketId, confirmedMarket};
+}
+
+export function buildRevisionTimeline({draft = {}, revisions = [], reviews = [], auditEvents = [], intents = []} = {}) {
+  const revisionList = Array.isArray(revisions) ? revisions : [];
+  const reviewList = Array.isArray(reviews) ? reviews : [];
+  const eventList = Array.isArray(auditEvents) ? auditEvents : [];
+  const intentList = Array.isArray(intents) ? intents : [];
+
+  return revisionList.map(revision => {
+    const revisionId = revision?.id ?? null;
+    const revisionEvents = eventList.filter(event => event?.detail?.revisionId === revisionId || (event?.action === 'created' && revision?.revisionNumber === 1 && event?.detail?.revisionId === revisionId));
+    const createdEvent = revisionEvents.find(event => event.action === 'created' || event.action === 'revised') || null;
+    const submittedEvent = [...eventList].reverse().find(event => event.action === 'submitted' && event?.detail?.revisionId === revisionId) || null;
+    const reviewForRevision = reviewList.filter(review => review?.revisionId === revisionId);
+    const latestReview = reviewForRevision[0] || null;
+    const reviewEvent = [...eventList].reverse().find(event => event.action === 'reviewed' && event?.detail?.revisionId === revisionId) || null;
+    const intent = findIntentForRevision(intentList, revisionId);
+    const receipt = confirmedReceiptFromIntent(intent);
+    const isCurrent = draft?.currentRevisionId === revisionId || draft?.current_revision_id === revisionId;
+
+    const reviewDetail = latestReview
+      ? [
+          `Decision: ${latestReview.decision === 'changes_requested' ? 'Changes requested' : latestReview.decision === 'rejected' ? 'Rejected' : latestReview.decision === 'approved' ? 'Approved' : latestReview.decision}`,
+          latestReview.reasonCategoryLabel ? `Category: ${latestReview.reasonCategoryLabel}` : null,
+          latestReview.reason ? `Reason: ${latestReview.reason}` : null,
+          latestReview.reviewerWallet ? `Reviewer: ${latestReview.reviewerWallet}` : null,
+        ].filter(Boolean).join(' · ')
+      : 'No review decision recorded for this revision.';
+
+    const confirmationStatus = !intent
+      ? 'not_started'
+      : intent.status === 'pending'
+        ? 'pending'
+        : intent.status === 'expired'
+          ? 'expired'
+          : 'invalidated';
+
+    const confirmationDetail = !intent
+      ? 'No publication intent recorded for this revision.'
+      : intent.status === 'pending'
+        ? `Off-chain publication intent #${intent.id} is pending. Not a confirmed on-chain market.`
+        : `Publication intent #${intent.id} is ${intent.status}${intent.invalidatedReason ? ` (${intent.invalidatedReason})` : ''}.`;
+
+    const deploymentStatus = receipt ? 'confirmed' : 'not_confirmed';
+    const deploymentDetail = receipt
+      ? 'Confirmed on-chain deployment receipt recorded.'
+      : 'No confirmed deployment receipt. Backend/review status alone does not claim deployment.';
+
+    const steps = [
+      {
+        id: 'draft',
+        label: 'Draft',
+        status: 'complete',
+        at: revision?.createdAt ?? createdEvent?.createdAt ?? null,
+        revisionId,
+        revisionLabel: timelineRevisionLabel(revision),
+        detail: createdEvent?.action === 'revised' ? 'Revision saved.' : 'Draft revision created.',
+      },
+      {
+        id: 'submitted',
+        label: 'Submitted',
+        status: submittedEvent || (isCurrent && ['submitted', 'approved', 'changes_requested', 'rejected'].includes(draft?.status)) ? 'complete' : 'not_started',
+        at: submittedEvent?.createdAt ?? null,
+        revisionId,
+        revisionLabel: timelineRevisionLabel(revision),
+        detail: submittedEvent ? 'Submitted for review.' : 'Not submitted.',
+      },
+      {
+        id: 'review',
+        label: 'Review',
+        status: latestReview ? 'complete' : (submittedEvent ? 'pending' : 'not_started'),
+        at: latestReview?.createdAt ?? reviewEvent?.createdAt ?? null,
+        revisionId,
+        revisionLabel: timelineRevisionLabel(revision),
+        detail: reviewDetail,
+        decision: latestReview?.decision || null,
+      },
+      {
+        id: 'approved',
+        label: 'Approved',
+        status: latestReview?.decision === 'approved' ? 'complete' : 'not_started',
+        at: latestReview?.decision === 'approved' ? (latestReview.createdAt ?? null) : null,
+        revisionId,
+        revisionLabel: timelineRevisionLabel(revision),
+        detail: latestReview?.decision === 'approved'
+          ? `Approval expiry: ${latestReview.expiryLabel || 'Not set'}.`
+          : 'No approval recorded for this revision.',
+      },
+      {
+        id: 'confirmation',
+        label: 'Publication confirmation',
+        status: confirmationStatus,
+        at: intent?.createdAt ?? null,
+        revisionId,
+        revisionLabel: timelineRevisionLabel(revision),
+        detail: confirmationDetail,
+        intentId: intent?.id ?? null,
+        intentStatus: intent?.status ?? null,
+        intentLink: intent?.id ? `/publication-intents/${intent.id}` : null,
+      },
+      {
+        id: 'deployment_receipt',
+        label: 'Deployment receipt',
+        status: deploymentStatus,
+        at: receipt?.confirmedAt ?? null,
+        revisionId,
+        revisionLabel: timelineRevisionLabel(revision),
+        detail: deploymentDetail,
+        receipt,
+        txHash: receipt?.txHash ?? null,
+        marketId: receipt?.marketId ?? null,
+      },
+    ];
+
+    return {
+      revisionId,
+      revisionNumber: revision?.revisionNumber ?? null,
+      isCurrent,
+      label: timelineRevisionLabel(revision),
+      steps,
+    };
+  });
+}
+
+export function flattenRevisionTimeline(timeline = []) {
+  return (Array.isArray(timeline) ? timeline : []).flatMap(group =>
+    (group.steps || []).map(step => ({
+      ...step,
+      groupLabel: group.label,
+      isCurrent: group.isCurrent,
+    }))
+  );
+}

@@ -1962,6 +1962,36 @@ a {
   line-height: 20px;
 }
 
+.detail-trade-form .amount-input input {
+  flex: 1;
+  width: auto;
+  min-width: 72px;
+}
+
+.legacy-pool-summary,
+.legacy-payout-context {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.legacy-pool-summary .form-note,
+.legacy-payout-context .form-note {
+  line-height: 18px;
+}
+
+.legacy-position-summary {
+  display: grid;
+  gap: 12px;
+}
+
+.legacy-position-summary .position-note {
+  margin: 0;
+}
+
 .page-state {
   display: grid;
   justify-items: start;
@@ -4249,6 +4279,68 @@ a {
 .settlement-evidence__disclaimer {
   border-top: 1px solid var(--line);
   padding-top: 12px;
+}
+
+.evidence-help {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  padding: 10px 12px;
+}
+
+.evidence-help__summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  list-style-position: outside;
+  min-height: 24px;
+}
+
+.evidence-help__summary:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.evidence-help__body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.evidence-help__lead,
+.evidence-help__access {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.evidence-help__list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.evidence-help__list > div {
+  display: grid;
+  gap: 2px;
+}
+
+.evidence-help__list dt {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.evidence-help__list dd {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 19px;
 }
 
 .evidence-download {

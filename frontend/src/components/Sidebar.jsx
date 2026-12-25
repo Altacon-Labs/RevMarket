@@ -13,7 +13,7 @@ function navigationGroups(canReviewQueue) {
   ];
 }
 
-export default function Sidebar({activePage, counts, collapsed, address, onNavigate, canReviewQueue = false}) {
+export default function Sidebar({activePage, counts, collapsed, address, onNavigate, canReviewQueue = false, onTour}) {
   const accountLabel = address ? `${address.slice(0, 5)}…${address.slice(-5)}` : 'Wallet not connected';
   const groups = navigationGroups(canReviewQueue);
 
@@ -30,6 +30,18 @@ export default function Sidebar({activePage, counts, collapsed, address, onNavig
     </nav>
     <div className="sidebar-footer">
       <div className="sidebar-network" title="Network"><span className="network-indicator" /><span className="sidebar-network-label">RevMarket</span></div>
+      {onTour && (
+        <button
+          type="button"
+          className="sidebar-tour-button"
+          title={collapsed ? 'How it works' : undefined}
+          aria-label="How it works — open platform tour"
+          onClick={onTour}
+        >
+          <PhosphorIcon name="info" size={18} />
+          <span className="sidebar-tour-label">How it works</span>
+        </button>
+      )}
       <button className={`sidebar-profile${activePage === 'profile' ? ' is-active' : ''}`} title={collapsed ? `Profile · ${accountLabel}` : undefined} aria-label={`Profile, ${accountLabel}`} aria-current={activePage === 'profile' ? 'page' : undefined} onClick={() => onNavigate('profile')}>
         <span className="sidebar-profile-avatar"><PhosphorIcon name="user" size={18} /></span>
         <span className="sidebar-profile-copy"><strong>Profile</strong><small>{accountLabel}</small></span>

@@ -1,14 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
 import {Link, useLocation} from 'react-router-dom';
 import {formatAmount} from '../../../shared/amount.mjs';
-import ListingModerationControls from './ListingModerationControls.jsx';
-import {WITHDRAWAL_VS_MODERATION_COPY, getListingModerationFromMap} from '../../../shared/lifecycle-moderation.mjs';
-import {estimateLegacyPayout, parseStakeUnits} from '../lib/pool-math.mjs';
+import {explainLegacyPayout, explainPositionOutcome, poolShares, validateStakeInput} from '../lib/pool-math.mjs';
 import {loadMarketDetail, parseMarketId, parseMarketSide} from '../lib/market-path.mjs';
 import {fetchPriceCandles} from '../lib/market-data.mjs';
 import MarketAvatar from './MarketAvatar.jsx';
 import MiniChart from './MiniChart.jsx';
 import SettlementEvidence from './SettlementEvidence.jsx';
+import ResolverEvidenceReview from './ResolverEvidenceReview.jsx';
 import TimestampContext from './TimestampContext.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
@@ -18,6 +17,30 @@ const chartRanges = {
   month: {label: '30D', seconds: 2_592_000, granularity: 21_600},
 };
 
+function PoolContextSummary({yesPool, noPool, totalPool, yesShare, noShare, showShares = false, open = false}) {
+  return (
+    <div className="legacy-pool-summary" aria-label="Current pool context">
+      <div className="form-note">
+        YES pool: <strong>{formatAmount(yesPool)} XLM</strong> (<code>{yesPool.toString()} base units</code>)
+        {showShares && <> · Pool share <strong>{yesShare === null ? '—' : `${yesShare.toFixed(2)}%`}</strong></>}
+      </div>
+      <div className="form-note">
+        NO pool: <strong>{formatAmount(noPool)} XLM</strong> (<code>{noPool.toString()} base units</code>)
+        {showShares && <> · Pool share <strong>{noShare === null ? '—' : `${noShare.toFixed(2)}%`}</strong></>}
+      </div>
+      <div className="form-note">
+        Total pool: <strong>{formatAmount(totalPool)} XLM</strong> (<code>{totalPool.toString()} base units</code>)
+      </div>
+      {showShares && (
+        <p className="form-note">
+          Legacy payouts use integer division in base units (1 XLM = 10,000,000 base units) rounded down.
+          {open ? ' Later stakes before close can change final payouts; empty winning pools settle as refundable.' : ' Empty winning pools settle as refundable.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function MarketDetailPage({
   markets,
   positions,
@@ -26,9 +49,7 @@ export default function MarketDetailPage({
   client,
   contractId,
   loading = false,
-  authenticated,
   onConnect,
-  onLogin,
   busy,
   now,
   previewMode,
@@ -38,12 +59,7 @@ export default function MarketDetailPage({
   onPredict,
   onClaim,
   onRequest,
-  moderation = null,
-  moderations = [],
-  moderationEnabled = false,
-  moderationReady = false,
-  isListingAdmin = false,
-  onModerationChanged,
+  onRefreshMarket,
 }) {
   const location = useLocation();
   const parsedId = parseMarketId(location.hash);
@@ -223,24 +239,26 @@ export default function MarketDetailPage({
   const timedOut = now > Number(market.deadline) && market.status < 2;
   const canClaim = position && !position.claimed && (market.status === 3 || timedOut || (market.status === 2 && position.side === market.outcome));
   const status = timedOut ? 'Refundable' : closed && market.status === 0 ? 'Closed' : ['Open', 'Resolution requested', 'Settled', 'Refundable'][market.status];
-  const totalPool = BigInt(market.yes_pool) + BigInt(market.no_pool);
-  const yesPool = BigInt(market.yes_pool || 0);
-  const noPool = BigInt(market.no_pool || 0);
-  const yesShare = totalPool > 0n ? Number(yesPool * 10000n / totalPool) / 100 : null;
-  const noShare = totalPool > 0n ? 100 - yesShare : null;
+  const yesPool = BigInt(market.yes_pool ?? 0);
+  const noPool = BigInt(market.no_pool ?? 0);
+  const totalPool = yesPool + noPool;
+  const shares = poolShares(yesPool, noPool);
+  const yesShare = shares ? shares.yes : null;
+  const noShare = shares ? shares.no : null;
   const canPredict = !previewMode && !closed && market.status === 0 && !position;
   const displayedCandles = priceSeries?.candles.filter(candle => candle.time >= Date.now() - chartRanges[range].seconds * 1000) || [];
 
-  // Match the contract's proportional settlement formula, including this stake and integer rounding.
-  const stakeUnits = parseStakeUnits(amount);
-  const numericAmount = stakeUnits > 0n ? Number(stakeUnits) / 10_000_000 : 0;
-  const estimatedPayout = estimateLegacyPayout({yesPool, noPool, side, stake: stakeUnits});
+  // Match the contract's proportional settlement formula, including this stake and integer floor rounding.
+  const stakeValidation = validateStakeInput(amount, {yesPool, noPool});
+  const payoutEstimate = stakeValidation.valid
+    ? explainLegacyPayout({yesPool, noPool, side, stake: stakeValidation.units})
+    : null;
+  const estimatedPayout = payoutEstimate?.ok ? payoutEstimate.estimatedPayoutUnits : null;
+  const positionOutcome = position && BigInt(position.amount) > 0n
+    ? explainPositionOutcome({market, position, now})
+    : null;
 
   const isUserConnected = Boolean(address);
-  const isUserSignedIn = Boolean(authenticated);
-  const canPlaceOrder = isUserConnected || isUserSignedIn;
-  const activeModeration = moderation || getListingModerationFromMap(market.id, moderations);
-  const isModeratedHidden = activeModeration?.status === 'hidden';
   const walletWritable = networkGuidance ? networkGuidance.writesAllowed : isUserConnected;
   const writesBlocked = isUserConnected && !walletWritable;
 
@@ -349,6 +367,9 @@ export default function MarketDetailPage({
             contractId={contractId}
             refundable={timedOut || market.status === 3}
           />
+          {(market.status === 1 || market.resolverReview) && (
+            <ResolverEvidenceReview market={market} viewerAddress={address} />
+          )}
         </div>
         <aside className="detail-trade-column">
           <section className="trade-panel" aria-label="Trade this market">
@@ -363,48 +384,179 @@ export default function MarketDetailPage({
               />
             )}
             {position && BigInt(position.amount) > 0n ? (
-              <div className="position-note" role="status">
-                You hold <strong>{position.side === 0 ? 'YES' : 'NO'}</strong> with {formatAmount(position.amount)} XLM staked.
+              <div className="legacy-position-summary">
+                <div className="position-note" role="status">
+                  You hold <strong>{position.side === 0 ? 'YES' : 'NO'}</strong> with {formatAmount(position.amount)} XLM staked (<code>{BigInt(position.amount).toString()} base units</code>).
+                </div>
+                {positionOutcome && !positionOutcome.ok ? (
+                  <p className="form-error" role="alert">{positionOutcome.error}</p>
+                ) : positionOutcome?.kind === 'refund' ? (
+                  <div className="legacy-payout-context" aria-label="Legacy payout calculation context">
+                    <p className="position-note">
+                      Refund estimate (legacy settlement):{' '}
+                      <strong>{formatAmount(positionOutcome.estimatedPayoutUnits)} XLM</strong> (<code>{positionOutcome.estimatedPayoutUnits.toString()} base units</code>)
+                    </p>
+                    <p className="form-note">
+                      {positionOutcome.emptyWinningPool
+                        ? 'The settled winning pool is empty (0 base units), so contract settlement marked this market refundable for a 1:1 base-unit refund.'
+                        : 'The resolution deadline passed before settlement, so your original stake is eligible for a full base-unit refund.'}
+                    </p>
+                  </div>
+                ) : positionOutcome?.kind === 'settled_loss' ? (
+                  <div className="legacy-payout-context" aria-label="Legacy payout calculation context">
+                    <p className="position-note">
+                      Settled payout (legacy settlement): <strong>0.0000000 XLM</strong> (<code>0 base units</code>)
+                    </p>
+                    <p className="form-note">
+                      The opposing outcome won settlement. Winning pool: {formatAmount(positionOutcome.winningPool)} XLM (<code>{positionOutcome.winningPool.toString()} base units</code>) of {formatAmount(positionOutcome.totalPool)} XLM total pool (<code>{positionOutcome.totalPool.toString()} base units</code>).
+                    </p>
+                  </div>
+                ) : positionOutcome?.ok ? (
+                  <div className="legacy-payout-context" aria-label="Legacy payout calculation context">
+                    <p className="position-note">
+                      {positionOutcome.kind === 'settled_win' ? 'Settled payout (legacy settlement)' : 'Estimated payout (legacy settlement)'}:{' '}
+                      <strong>{formatAmount(positionOutcome.estimatedPayoutUnits)} XLM</strong> (<code>{positionOutcome.estimatedPayoutUnits.toString()} base units</code>)
+                    </p>
+                    <p className="form-note">
+                      Current {positionOutcome.sideLabel} pool: {formatAmount(positionOutcome.winningPool)} XLM (<code>{positionOutcome.winningPool.toString()} base units</code>) · Total pool: {formatAmount(positionOutcome.totalPool)} XLM (<code>{positionOutcome.totalPool.toString()} base units</code>).
+                    </p>
+                    <p className="form-note">
+                      Integer settlement rounds down to whole base units (1 XLM = 10,000,000 base units){positionOutcome.roundedDown ? `; this estimate truncates a ${positionOutcome.remainderUnits.toString()}-unit remainder, leaving dust in contract escrow.` : '; any fractional remainder is truncated and remains in contract escrow.'}
+                    </p>
+                    {positionOutcome.opposingSideEmpty && positionOutcome.kind !== 'settled_win' && (
+                      <p className="form-note">
+                        Opposing pool is currently empty (0 base units), so your current estimate equals your stake; an empty winning pool at settlement triggers a full refund instead of winner payout.
+                      </p>
+                    )}
+                    {positionOutcome.kind === 'open_estimate' && (
+                      <p className="form-note">
+                        Current estimate only: later stakes before close can change pool totals and raise or lower your final payout.
+                      </p>
+                    )}
+                  </div>
+                ) : null}
               </div>
             ) : canPredict && isUserConnected ? (
-              <form className="detail-trade-form" onSubmit={event => {event.preventDefault(); onPredict(market.id, side, amount, {market, position, getLiveRequest});}}>
+              <form
+                className="detail-trade-form"
+                onSubmit={event => {
+                  event.preventDefault();
+                  if (!stakeValidation.valid || !payoutEstimate?.ok) {
+                    setSubmitError(stakeValidation.error || payoutEstimate?.error || 'Enter a valid stake amount.');
+                    return;
+                  }
+                  setSubmitError('');
+                  onPredict(market.id, side, amount, {market, position, getLiveRequest});
+                }}
+              >
                 <div className="trade-outcome yes-outcome">
                   <span>YES pool share</span><strong>{yesShare === null ? '—' : `${yesShare.toFixed(2)}%`}</strong>
                 </div>
                 <div className="trade-outcome no-outcome">
                   <span>NO pool share</span><strong>{noShare === null ? '—' : `${noShare.toFixed(2)}%`}</strong>
                 </div>
+                <PoolContextSummary
+                  yesPool={yesPool}
+                  noPool={noPool}
+                  totalPool={totalPool}
+                  yesShare={yesShare}
+                  noShare={noShare}
+                />
                 <div className="segmented-control" role="group" aria-label="Choose an outcome">
                   <button type="button" className={side === 0 ? 'yes-selected' : ''} aria-pressed={side === 0} onClick={() => setSide(0)}>YES</button>
                   <button type="button" className={side === 1 ? 'no-selected' : ''} aria-pressed={side === 1} onClick={() => setSide(1)}>NO</button>
                 </div>
                 <label className="amount-input">
                   <span>Stake</span>
-                  <input aria-label="Stake amount in XLM" type="number" min="0.1" step="0.1" value={amount} onChange={event => setAmount(event.target.value)} />
+                  <input
+                    aria-label="Stake amount in XLM"
+                    type="text"
+                    inputMode="decimal"
+                    value={amount}
+                    onChange={event => {
+                      setAmount(event.target.value);
+                      if (submitError) setSubmitError('');
+                    }}
+                  />
                   <span>XLM</span>
                 </label>
-                <p className="position-note">Estimated payout (legacy settlement): <strong>{estimatedPayout === null ? '—' : `${formatAmount(estimatedPayout)} XLM`}</strong></p>
-                <button type="submit" className="button button-primary market-submit" disabled={busy || writesBlocked || numericAmount <= 0}>Confirm position</button>
+                {!stakeValidation.valid ? (
+                  <p className="form-error" role="alert">{stakeValidation.error}</p>
+                ) : (
+                  <p className="form-note">
+                    Proposed stake: <code>{stakeValidation.units.toString()} base units</code> (1 XLM = 10,000,000 base units).
+                  </p>
+                )}
+                {submitError && (
+                  <p className="form-error" role="alert">{submitError}</p>
+                )}
+                <p className="position-note">
+                  Estimated payout (legacy settlement):{' '}
+                  <strong>{estimatedPayout === null ? '—' : `${formatAmount(estimatedPayout)} XLM`}</strong>
+                  {estimatedPayout !== null && <> (<code>{estimatedPayout.toString()} base units</code>)</>}
+                </p>
+                <div className="legacy-payout-context" aria-label="Legacy payout calculation context">
+                  {payoutEstimate?.ok ? (
+                    <>
+                      <p className="form-note">
+                        Post-stake pool if {payoutEstimate.sideLabel} wins: {formatAmount(payoutEstimate.winningPoolAfter)} XLM (<code>{payoutEstimate.winningPoolAfter.toString()} base units</code>) out of {formatAmount(payoutEstimate.totalPoolAfter)} XLM total pool (<code>{payoutEstimate.totalPoolAfter.toString()} base units</code>).
+                      </p>
+                      <p className="form-note">
+                        Integer settlement rounds down to whole base units (<code>stake * totalPool / winningPool</code>){payoutEstimate.roundedDown ? `; this estimate truncates a ${payoutEstimate.remainderUnits.toString()}-unit remainder, leaving dust in contract escrow.` : '; any fractional remainder is truncated and remains in contract escrow.'}
+                      </p>
+                      {payoutEstimate.chosenSideWasEmpty && payoutEstimate.opposingPoolAfter > 0n ? (
+                        <p className="form-note">
+                          {payoutEstimate.sideLabel} currently has an empty pre-stake pool (0 base units); you would hold 100% of {payoutEstimate.sideLabel} until later stakes join before close.
+                        </p>
+                      ) : payoutEstimate.opposingSideEmpty ? (
+                        <p className="form-note">
+                          Opposing pool is currently empty (0 base units), so payout stays 1:1 until opposing stakes arrive; if settlement finishes with an empty winning pool, stakes are refunded.
+                        </p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="form-note">
+                      Legacy payouts use integer division on 7-decimal base units (1 XLM = 10,000,000 base units), rounded down toward zero.
+                    </p>
+                  )}
+                  <p className="form-note">
+                    Current estimate only: later stakes added before close can change pool totals and raise or lower your final payout.
+                  </p>
+                </div>
+                <button type="submit" className="button button-primary market-submit" disabled={busy || writesBlocked || !stakeValidation.valid || !payoutEstimate?.ok}>Confirm position</button>
               </form>
-            ) : canPredict && !isUserConnected && isUserSignedIn ? (
-              <div className="detail-trade-form">
-                <p className="position-note">Connect Freighter on Stellar Testnet (Test Net) to approve a transaction. Browsing remains read-only.</p>
-                <button type="button" className="button button-primary market-submit" disabled={busy} onClick={onConnect}>Connect Freighter</button>
-              </div>
-            ) : !canPlaceOrder ? (
-              <p className="preview-note">Read-only mode: sign in and connect Freighter on Stellar Testnet (Test Net) to trade this market.</p>
-            ) : timedOut || market.status === 3 ? (
-              <p className="position-note">This market is refundable. Any unclaimed position can be claimed below.</p>
-            ) : closed && market.status === 0 ? (
-              <p className="position-note">Trading is closed. The market can now request resolution.</p>
             ) : (
-              <p className="preview-note">This market is not accepting new positions.</p>
+              <>
+                {canPredict && !isUserConnected && isUserSignedIn ? (
+                  <div className="detail-trade-form">
+                    <p className="position-note">Connect Freighter on Stellar Testnet (Test Net) to approve a transaction. Browsing remains read-only.</p>
+                    <button type="button" className="button button-primary market-submit" disabled={busy} onClick={onConnect}>Connect Freighter</button>
+                  </div>
+                ) : !canPlaceOrder ? (
+                  <p className="preview-note">Read-only mode: sign in and connect Freighter on Stellar Testnet (Test Net) to trade this market.</p>
+                ) : timedOut || market.status === 3 ? (
+                  <p className="position-note">This market is refundable. Any unclaimed position can be claimed below.</p>
+                ) : closed && market.status === 0 ? (
+                  <p className="position-note">Trading is closed. The market can now request resolution.</p>
+                ) : (
+                  <p className="preview-note">This market is not accepting new positions.</p>
+                )}
+                <PoolContextSummary
+                  yesPool={yesPool}
+                  noPool={noPool}
+                  totalPool={totalPool}
+                  yesShare={yesShare}
+                  noShare={noShare}
+                  showShares
+                  open={!closed && market.status === 0}
+                />
+              </>
             )}
-            {market.status === 0 && closed && !timedOut && (
-              <button type="button" className="button button-secondary market-submit" disabled={busy} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
+            {isUserConnected && !previewMode && market.status === 0 && closed && !timedOut && (
+              <button type="button" className="button button-secondary market-submit" disabled={busy || writesBlocked} onClick={() => onRequest(market.id, {market, position, getLiveRequest})}>Request resolution</button>
             )}
             {canClaim && (
-              <button type="button" className="button button-primary market-submit" disabled={busy} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
+              <button type="button" className="button button-primary market-submit" disabled={busy || writesBlocked} onClick={() => onClaim(market.id, {market, position, getLiveRequest})}>
                 Claim {market.status === 2 ? 'payout' : 'refund'}
               </button>
             )}

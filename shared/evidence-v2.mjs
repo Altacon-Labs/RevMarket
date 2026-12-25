@@ -4,6 +4,7 @@ export const EVIDENCE_V2_SCHEMA = 'revmarket.evidence.v2';
 export const EVIDENCE_V2_VERSION = 2;
 export const MAX_EVIDENCE_V2_BYTES = 1024 * 1024;
 export const MAX_EVIDENCE_V2_SOURCES = 32;
+export const MAX_RATIONALE_SUMMARY_LENGTH = 2048;
 
 export const EVIDENCE_V2_REQUIRED_FIELDS = Object.freeze([
   'decision',
@@ -20,7 +21,7 @@ export const EVIDENCE_V2_REQUIRED_FIELDS = Object.freeze([
 
 const MARKET_KEYS = ['closesAt', 'contractId', 'kind', 'marketId', 'question'];
 const OBSERVATION_WINDOW_KEYS = ['endAt', 'startAt'];
-const SOURCE_KEYS = ['id', 'observedAt', 'url', 'value'];
+const SOURCE_KEYS = ['adapterVersion', 'id', 'observedAt', 'responseDigest', 'retrievedAt', 'url', 'value'];
 const EVENT_SOURCE_VALUE_KEYS = ['confidence', 'outcome'];
 const PRICE_DECISION_KEYS = ['kind', 'outcome', 'sourceIds', 'value'];
 const EVENT_DECISION_KEYS = ['confidence', 'kind', 'outcome', 'sourceIds'];
@@ -70,11 +71,11 @@ function hasLoneSurrogate(value) {
   return false;
 }
 
-function assertExactKeys(obj, requiredKeys, label, missingCodeOverrides = {}) {
+function assertExactKeys(obj, requiredKeys, label, missingCodeOverrides = {}, optionalKeys = []) {
   if (!isPlainObject(obj)) {
     fail('INVALID_FIELD', `${label} must be a plain JSON object`);
   }
-  const allowed = new Set(requiredKeys);
+  const allowed = new Set([...requiredKeys, ...optionalKeys]);
   for (const key of Object.keys(obj)) {
     if (!allowed.has(key)) {
       fail('UNKNOWN_FIELD', `Unexpected field in ${label}: ${key}`);
@@ -293,6 +294,15 @@ function normalizeSources(input, marketKind, window) {
     if (observedAt < window.startAt || observedAt > window.endAt) {
       fail('INVALID_WINDOW', `${label}.observedAt must fall within observationWindow [${window.startAt}, ${window.endAt}]`);
     }
+    const retrievedAt = assertPositiveUnixSeconds(item.retrievedAt, `${label}.retrievedAt`);
+    if (retrievedAt < observedAt) {
+      fail('INVALID_WINDOW', `${label}.retrievedAt must be greater than or equal to observedAt`);
+    }
+    const adapterVersion = assertWellFormedString(item.adapterVersion, `${label}.adapterVersion`, {maxLength: 128});
+    const responseDigest = assertWellFormedString(item.responseDigest, `${label}.responseDigest`, {minLength: 64, maxLength: 64});
+    if (!HEX64.test(responseDigest)) {
+      fail('INVALID_FIELD', `${label}.responseDigest must be exactly 64 lowercase hexadecimal characters`);
+    }
     let value;
     if (marketKind === 'price') {
       value = validateDecimalString(item.value, `${label}.value`, {allowZeroAndNegative: false});
@@ -302,28 +312,28 @@ function normalizeSources(input, marketKind, window) {
       const confidence = assertSafeInteger(item.value.confidence, `${label}.value.confidence`, {min: 0, max: 10000});
       value = {confidence, outcome};
     }
-    normalized.push({id, observedAt, url, value});
+    normalized.push({adapterVersion, id, observedAt, responseDigest, retrievedAt, url, value});
   }
   normalized.sort((a, b) => codeUnitCompare(a.id, b.id));
   return {sources: normalized, sourceIds: seenIds};
 }
 
-function normalizeSourceIds(input, knownSourceIds) {
+function normalizeSourceIds(input, knownSourceIds, label = 'decision.sourceIds') {
   if (!Array.isArray(input) || input.length === 0) {
-    fail('MISSING_SOURCE', 'decision.sourceIds must be a non-empty array of source ids');
+    fail('MISSING_SOURCE', `${label} must be a non-empty array of source ids`);
   }
   if (input.length > MAX_EVIDENCE_V2_SOURCES) {
-    fail('INVALID_FIELD', `decision.sourceIds must contain at most ${MAX_EVIDENCE_V2_SOURCES} entries`);
+    fail('INVALID_FIELD', `${label} must contain at most ${MAX_EVIDENCE_V2_SOURCES} entries`);
   }
   const seen = new Set();
   const normalized = [];
   for (let i = 0; i < input.length; i++) {
-    const id = assertWellFormedString(input[i], `decision.sourceIds[${i}]`, {minLength: 1, maxLength: 128});
+    const id = assertWellFormedString(input[i], `${label}[${i}]`, {minLength: 1, maxLength: 128});
     if (seen.has(id)) {
-      fail('INVALID_FIELD', `Duplicate decision sourceId: ${id}`);
+      fail('INVALID_FIELD', `Duplicate ${label} sourceId: ${id}`);
     }
     if (!knownSourceIds.has(id)) {
-      fail('MISSING_SOURCE', `decision.sourceIds references missing source: ${id}`);
+      fail('MISSING_SOURCE', `${label} references missing source: ${id}`);
     }
     seen.add(id);
     normalized.push(id);
@@ -408,7 +418,7 @@ export function normalizeEvidenceV2(input) {
     fail('UNSUPPORTED_VERSION', `Unsupported evidence schema: expected ${EVIDENCE_V2_SCHEMA}`);
   }
 
-  assertExactKeys(input, EVIDENCE_V2_REQUIRED_FIELDS, 'evidence', {sources: 'MISSING_SOURCE'});
+  assertExactKeys(input, EVIDENCE_V2_REQUIRED_FIELDS, 'evidence', {sources: 'MISSING_SOURCE'}, ['rationale']);
 
   const network = assertWellFormedString(input.network, 'network', {minLength: 1, maxLength: 128});
   const market = normalizeMarket(input.market);
@@ -420,10 +430,21 @@ export function normalizeEvidenceV2(input) {
   const policyVersion = assertWellFormedString(input.policyVersion, 'policyVersion', {minLength: 1, maxLength: 128});
   const {sources, sourceIds} = normalizeSources(input.sources, market.kind, observationWindow);
   const decision = normalizeDecision(input.decision, market.kind, sourceIds);
+  let rationale;
+  if (hasOwn(input, 'rationale')) {
+    assertExactKeys(input.rationale, ['summary', 'sourceIds'], 'rationale');
+    const summary = assertWellFormedString(input.rationale.summary, 'rationale.summary',
+      {maxLength: MAX_RATIONALE_SUMMARY_LENGTH});
+    rationale = {summary, sourceIds: normalizeSourceIds(input.rationale.sourceIds, sourceIds, 'rationale.sourceIds')};
+  }
   const timestamps = normalizeTimestamps(input.timestamps, observationWindow);
+  if (sources.some(source => source.retrievedAt > timestamps.decidedAt)) {
+    fail('INVALID_WINDOW', 'timestamps.decidedAt must be greater than or equal to every source retrievedAt');
+  }
 
   return {
     decision,
+    ...(rationale === undefined ? {} : {rationale}),
     market,
     network,
     observationWindow,

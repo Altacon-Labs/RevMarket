@@ -1,6 +1,12 @@
 import {useEffect, useRef, useState} from 'react';
 import {MAX_EVIDENCE_BYTES, digestOfMarket, verifyEvidenceBytes} from '../lib/evidence-verify.mjs';
 import {downloadEvidencePackage, isV2Market} from '../lib/evidence-download.mjs';
+import {
+  EVIDENCE_VERIFICATION_ACCESS_NOTE,
+  EVIDENCE_VERIFICATION_CONCEPTS,
+  EVIDENCE_VERIFICATION_HEADING,
+  EVIDENCE_VERIFICATION_SUMMARY,
+} from '../lib/evidence-help.mjs';
 import TimestampContext from './TimestampContext.jsx';
 
 const FIELD_LABELS = {
@@ -36,7 +42,7 @@ function confidenceText(market, settled) {
 function resultView(result) {
   switch (result?.status) {
     case 'ok':
-      return {tone: 'ok', text: `Integrity verified. The file SHA-256 is ${result.digest} and its contract, market, question and close time all bind to this market.`};
+      return {tone: 'ok', text: `Byte commitment verified. The file SHA-256 is ${result.digest} and its contract, market, question and close time all bind to this market. This does not verify source truthfulness or outcome accuracy.`};
     case 'integrity':
       return {tone: 'bad', text: `Integrity check failed. The file hashes to ${result.actual}, but the market records ${result.expected}. A single changed byte breaks this.`};
     case 'binding':
@@ -256,6 +262,22 @@ export default function SettlementEvidence({market, contractId, refundable = fal
       <p className="settlement-evidence__disclaimer">
         Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.
       </p>
+
+      <details className="evidence-help" data-testid="evidence-verifier-help">
+        <summary className="evidence-help__summary">{EVIDENCE_VERIFICATION_HEADING}</summary>
+        <div className="evidence-help__body">
+          <p className="evidence-help__lead">{EVIDENCE_VERIFICATION_SUMMARY}</p>
+          <dl className="evidence-help__list">
+            {EVIDENCE_VERIFICATION_CONCEPTS.map(item => (
+              <div key={item.id} data-testid={`evidence-help-${item.id}`}>
+                <dt>{item.title}</dt>
+                <dd>{item.body}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="evidence-help__access">{EVIDENCE_VERIFICATION_ACCESS_NOTE}</p>
+        </div>
+      </details>
     </section>
   );
 }

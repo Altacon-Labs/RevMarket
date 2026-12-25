@@ -100,13 +100,26 @@ export default function TransactionPreviewDialog({preview, busy = false, onClose
                   <code style={{wordBreak: 'break-all'}}>{intent.payoutDestination}</code>
                   {intent.payoutDisplay && (
                     <div className="form-note">
-                      {intent.claimKind === 'refund' ? 'Refund amount' : 'Estimated payout'}: <strong>{intent.payoutDisplay}</strong>
+                      {intent.claimKind === 'refund' ? 'Refund amount' : 'Estimated payout'}:{' '}
+                      <strong>{intent.payoutDisplay}</strong>
+                      {intent.payoutUnits !== null && intent.payoutUnits !== undefined && (
+                        <> (<code>{intent.payoutUnits.toString()} base units</code>{intent.claimKind === 'refund' ? '' : ', rounded down'})</>
+                      )}
                     </div>
                   )}
                   {intent.action === 'stake' && intent.estimatedPayoutDisplay && (
-                    <div className="form-note">
-                      Estimated payout if {intent.sideLabel} wins: <strong>{intent.estimatedPayoutDisplay}</strong>
-                    </div>
+                    <>
+                      <div className="form-note">
+                        Estimated payout if {intent.sideLabel} wins:{' '}
+                        <strong>{intent.estimatedPayoutDisplay}</strong>
+                        {intent.estimatedPayoutUnits !== null && intent.estimatedPayoutUnits !== undefined && (
+                          <> (<code>{intent.estimatedPayoutUnits.toString()} base units</code>)</>
+                        )}
+                      </div>
+                      <div className="form-note">
+                        Uses integer floor division in contract base units; later stakes before close can change the pool and final payout.
+                      </div>
+                    </>
                   )}
                 </DetailRow>
               )}

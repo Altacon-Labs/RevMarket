@@ -29,6 +29,35 @@ const ALT_RULES_DIGEST = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
+test('rationale is canonical, detached and changes the encoded evidence bytes', () => {
+  const input = basePricePackage({rationale: {summary: 'Median follows the configured rule.', sourceIds: ['kraken', 'coinbase']}});
+  const encoded = encodeEvidenceV2(input);
+  const reordered = structuredClone(input);
+  reordered.rationale = {sourceIds: ['coinbase', 'kraken'], summary: input.rationale.summary};
+  assert.deepEqual(encodeEvidenceV2(reordered).bytes, encoded.bytes);
+  assert.deepEqual(parseEvidenceV2Bytes(encoded.bytes).payload.rationale,
+    {sourceIds: ['coinbase', 'kraken'], summary: input.rationale.summary});
+  input.rationale.summary = 'Changed explanation';
+  assert.notEqual(encodeEvidenceV2(input).digest, encoded.digest);
+  assert.equal(encoded.payload.rationale.summary, 'Median follows the configured rule.');
+  input.rationale.summary = encoded.payload.rationale.summary;
+  input.rationale.sourceIds = ['kraken'];
+  assert.notEqual(encodeEvidenceV2(input).digest, encoded.digest);
+  assert.deepEqual(encoded.payload.decision, encodeEvidenceV2(basePricePackage()).payload.decision);
+});
+
+test('rationale enforces exact shape, bounded well-formed text and existing distinct source references', () => {
+  const good = {summary: 'Explanation only', sourceIds: ['kraken']};
+  const invalid = [null, undefined, {}, {...good, outcome: 'no'}, {...good, summary: ''},
+    {...good, summary: '  '}, {...good, summary: 1}, {...good, summary: '\ud800'},
+    {...good, summary: 'x'.repeat(2049)}, {...good, sourceIds: []},
+    {...good, sourceIds: ['missing']}, {...good, sourceIds: ['kraken', 'kraken']}];
+  for (const rationale of invalid) {
+    assert.throws(() => encodeEvidenceV2(basePricePackage({rationale})), EvidenceSchemaError);
+  }
+  assert.equal(encodeEvidenceV2(basePricePackage({rationale: {...good, summary: 'x'.repeat(2048)}})).payload.rationale.summary.length, 2048);
+});
+
 function assertSchemaError(fn, expectedCode, messagePattern) {
   assert.throws(fn, error => {
     assert.ok(error instanceof EvidenceSchemaError, `expected EvidenceSchemaError, got ${error}`);
@@ -60,7 +89,7 @@ function basePricePackage(overrides = {}) {
       {id: 'kraken', url: 'https://api.kraken.com/0/public/Ticker?pair=XBTUSD', observedAt: 1800000062, value: '10050000000000'},
       {id: 'coinbase', url: 'https://api.coinbase.com/v2/prices/BTC-USD/spot', observedAt: 1800000060, value: '10040000000000'},
       {id: 'bitstamp', url: 'https://www.bitstamp.net/api/v2/ticker/btcusd/', observedAt: 1800000061, value: '10045000000000'},
-    ],
+    ].map(source => ({...source, retrievedAt: source.observedAt + 1, responseDigest: 'd'.repeat(64), adapterVersion: 'fixture/1'})),
     decision: {
       kind: 'price',
       outcome: 'yes',
@@ -85,16 +114,16 @@ test('required fields list matches canonical sorted top-level keys', () => {
 test('valid price and event fixtures decode strictly and match committed digests', async () => {
   const priceBytes = await readFile(join(FIXTURES_DIR, 'valid-price.json'));
   const price = parseEvidenceV2Bytes(priceBytes);
-  assert.equal(price.bytes.length, 1018);
-  assert.equal(price.digest, 'd5b8fff255a18b1f1a005b7bf16efb3ea75aa080a3fd4c9d53920290b46231c6');
+  assert.equal(price.bytes.length, 1432);
+  assert.equal(price.digest, '7cc66dcae1e2479b538550a2894867dfc831e60e5861068c91d19473b6357fcf');
   assert.equal(sha256(priceBytes), price.digest);
   assert.deepEqual(price.payload.sources.map(s => s.id), ['bitstamp', 'coinbase', 'kraken']);
   assert.deepEqual(price.payload.decision.sourceIds, ['bitstamp', 'coinbase', 'kraken']);
 
   const eventBytes = await readFile(join(FIXTURES_DIR, 'valid-event.json'));
   const event = parseEvidenceV2Bytes(eventBytes);
-  assert.equal(event.bytes.length, 881);
-  assert.equal(event.digest, 'c3a917f5d546ce1b2095ca7adea0b47ec4397613976af11ea9bcf8e78add4a55');
+  assert.equal(event.bytes.length, 1157);
+  assert.equal(event.digest, '5d0f6ac5c68d40dc68c1155295641c0c5d79bd8f234a94a9dbf5d3afb6700e00');
   assert.equal(sha256(eventBytes), event.digest);
   assert.equal(event.payload.market.marketId, null);
   assert.deepEqual(event.payload.sources.map(s => s.id), ['fixture-a', 'fixture-b']);
