@@ -226,7 +226,26 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     }
   }
 
-  async function send(method, args) {
+  async function refreshMarket(marketId) {
+    if (!client || !source) return;
+    try {
+      const updatedMarket = {id: marketId, ...normalizeMarket(await client.read(source, 'get_market', [sc.u32(marketId)]))};
+      setMarkets(prev => {
+        const exists = prev.some(m => Number(m.id) === marketId);
+        return exists
+          ? prev.map(m => Number(m.id) === marketId ? updatedMarket : m)
+          : [updatedMarket, ...prev];
+      });
+      if (address) {
+        const updatedPosition = await client.read(source, 'get_position', [sc.u32(marketId), sc.address(address)]);
+        setPositions(prev => ({...prev, [marketId]: updatedPosition}));
+      }
+    } catch {
+      // best-effort; full refresh will catch it
+    }
+  }
+
+  async function send(method, args, marketId = null) {
     if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
     if (!address) throw new Error('Connect Freighter first');
     if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
@@ -240,6 +259,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       setMessage(`Confirmed: ${result.hash}. Activity service unavailable; the transaction remains confirmed.`);
     }
     setLastAction(result.hash);
+    // Always refresh the specific market immediately so direct-link and out-of-50 markets update
+    if (marketId !== null) await refreshMarket(marketId);
     await refresh();
     return result;
   }

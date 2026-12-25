@@ -61,6 +61,7 @@ export default function MarketDetailPage({
   onPredict,
   onClaim,
   onRequest,
+  onRefreshMarket,
 }) {
   const location = useLocation();
   const parsedId = parseMarketId(location.hash);
