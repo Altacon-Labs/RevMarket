@@ -1,9 +1,98 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ensureActivitySession} from '../frontend/src/lib/backend.mjs';
+import {api, BackendSessionExpiredError, ensureActivitySession} from '../frontend/src/lib/backend.mjs';
+import {loadActivityProfileState} from '../frontend/src/lib/activity-profile.mjs';
 
 const walletA = 'G'.padEnd(56, 'A');
 const walletB = 'G'.padEnd(56, 'B');
+
+function captureSessionEvents(t) {
+  const previous = globalThis.window;
+  const events = [];
+  globalThis.window = {dispatchEvent: event => events.push(event)};
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  return events;
+}
+
+for (const path of ['/drafts/12', '/me', '/activity']) {
+  test(`expired ${path} requests are distinct session errors and never replayed`, async t => {
+    const events = captureSessionEvents(t);
+    let requests = 0;
+    await assert.rejects(api(path, {method: path === '/me' ? 'DELETE' : 'PUT', body: {question: 'unsent'}, fetcher: async () => {
+      requests++;
+      return new Response(JSON.stringify({error: 'Sign in to activity tracking'}), {status: 401});
+    }}), error => error instanceof BackendSessionExpiredError && error.status === 401 && error.code === 'BACKEND_SESSION_EXPIRED');
+    assert.equal(requests, 1);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].detail.reason, 'expired');
+  });
+}
+
+test('authorization and sign-in failures do not invalidate a session or retry', async t => {
+  const events = captureSessionEvents(t);
+  for (const [path, status] of [['/drafts/12', 403], ['/auth/verify', 401]]) {
+    await assert.rejects(api(path, {fetcher: async () => new Response('{"error":"Rejected"}', {status})}), error => error.status === status && !(error instanceof BackendSessionExpiredError));
+  }
+  assert.equal(events.length, 0);
+});
+
+test('an expired response without JSON still offers session recovery', async () => {
+  await assert.rejects(api('/drafts', {fetcher: async () => new Response('Unauthorized', {status: 401})}), BackendSessionExpiredError);
+});
+
+test('an initial unsigned profile check is quiet; expiry of a known session invalidates it', async t => {
+  const events = captureSessionEvents(t);
+  const missing = () => api('/me', {fetcher: async () => new Response('{}', {status: 401})});
+  await assert.rejects(missing(), BackendSessionExpiredError);
+  assert.equal(events.length, 0);
+  await api('/me', {fetcher: async () => new Response(JSON.stringify({wallet: walletA}))});
+  await assert.rejects(missing(), BackendSessionExpiredError);
+  assert.equal(events.length, 1);
+});
+
+test('explicit recovery signs in once, verifies the wallet and performs no write', async () => {
+  const requests = [];
+  let signatures = 0;
+  const result = await ensureActivitySession(walletA, {
+    checkWallet: async () => {},
+    request: async (path, options) => {
+      requests.push(path);
+      if (requests.length === 1) {
+        assert.equal(options.invalidateSession, false);
+        throw new BackendSessionExpiredError({});
+      }
+      return {wallet: walletA};
+    },
+    signIn: async () => {signatures++;},
+  });
+  assert.equal(result.established, true);
+  assert.equal(signatures, 1);
+  assert.deepEqual(requests, ['/me', '/me']);
+});
+
+test('a write preflight requests confirmation instead of starting wallet sign-in', async () => {
+  await assert.rejects(ensureActivitySession(walletA, {
+    checkWallet: async () => {},
+    request: async () => {throw new BackendSessionExpiredError({});},
+    allowSignIn: false,
+    signIn: async () => assert.fail('Only the recovery button may request a signature'),
+  }), BackendSessionExpiredError);
+});
+
+test('profile expiry between /me and activity clears stale private data without losing wallet identity', async () => {
+  const result = await loadActivityProfileState({address: walletA, apiClient: async path => {
+    if (path === '/me') return {wallet: walletA};
+    if (path === '/activity') throw new BackendSessionExpiredError({});
+    return {};
+  }});
+  assert.equal(result.status, 'online');
+  assert.equal(result.sessionExpired, true);
+  assert.equal(result.profile, null);
+  assert.deepEqual(result.items, []);
+});
 
 test('a matching backend session is reused without requesting another signature', async () => {
   let signatures = 0;

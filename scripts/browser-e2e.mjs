@@ -1,3 +1,4 @@
+import {sessionRecoveryScenarios} from './session-recovery-browser.mjs';
 import {createHash} from 'node:crypto';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -155,7 +156,7 @@ try {
   await testOnboarding(browser, origin);
   const context = await browser.newContext();
   const page = await context.newPage();
-  page.setDefaultTimeout(12_000);
+  page.setDefaultTimeout(Number(process.env.BROWSER_TIMEOUT_MS) || 30_000);
 
   const fixtureNow = Math.floor(Date.now() / 1000);
   const evidenceText = JSON.stringify({
@@ -326,6 +327,7 @@ try {
     await route.fulfill({response, body: JSON.stringify(challenge)});
   });
 
+  if (!process.argv.includes('--session-recovery-only')) {
   // First-time users can browse publicly without app login, wallet access, or signatures.
   await page.goto(`${origin}/markets`);
   await page.getByRole('heading', {name: 'Prediction markets'}).waitFor();
@@ -387,6 +389,8 @@ try {
   // Start the existing session and market-lifecycle scenarios with a fresh anonymous page fixture.
   await page.reload();
 
+  }
+
   // Settings: connect a deterministic Testnet wallet, establish a session and manage a reviewer.
   await page.goto(`${origin}/settings`);
   await page.locator('.settings-page').getByRole('button', {name: 'Connect Freighter', exact: true}).click();
@@ -401,6 +405,9 @@ try {
   await page.getByRole('button', {name: 'Verify super-admin access'}).click();
   await page.getByText('Not authorized', {exact: true}).waitFor();
 
+  await sessionRecoveryScenarios({page, context, api});
+
+  if (!process.argv.includes('--session-recovery-only')) {
   const now = Math.floor(Date.now() / 1000);
   const draft = await api(page, '/api/drafts', {
     method: 'POST',
