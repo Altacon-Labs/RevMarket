@@ -118,7 +118,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
         }
       } catch {}
     }
-    checkAutoConnect();
+    restoreWallet().catch(() => {});
     return () => { cancelled = true; };
   }, [address]);
 
@@ -423,6 +423,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   }
 
   async function disconnectWallet() {
+    ++walletRequest.current;
+    setWalletOptIn(false);
     setAddress('');
     setPositions({});
     setObservedNetwork(classifyNetworkDetails(null));
