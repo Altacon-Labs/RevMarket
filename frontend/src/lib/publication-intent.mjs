@@ -70,6 +70,11 @@ export function normalizeIntentView(intent, {nowSeconds = Math.floor(Date.now() 
     ? 'Off-chain publication intent recorded. Not a confirmed on-chain market and not listed in live trading.'
     : (INVALIDATION_REASON_LABELS[effectiveReason] || `Intent is ${effectiveStatus}.`);
 
+  const txHash = typeof intent.txHash === 'string' && intent.txHash ? intent.txHash : null;
+  const marketId = intent.marketId ?? null;
+  const confirmedMarket = intent.confirmedMarket === true;
+  const hasConfirmedReceipt = Boolean(txHash) || confirmedMarket || marketId !== null;
+
   return {
     id: intent.id,
     draftId: intent.draftId,
@@ -95,12 +100,13 @@ export function normalizeIntentView(intent, {nowSeconds = Math.floor(Date.now() 
     createdAt: intent.createdAt,
     updatedAt: intent.updatedAt,
     authority: intent.authority || 'off_chain_publication_intent',
-    confirmedMarket: false,
-    deployed: false,
-    marketId: null,
-    contractAddress: null,
-    txHash: null,
-    inLiveTradingList: false,
+    confirmedMarket,
+    deployed: hasConfirmedReceipt,
+    marketId,
+    contractAddress: intent.contractAddress || null,
+    txHash,
+    inLiveTradingList: intent.inLiveTradingList === true,
+    hasConfirmedReceipt,
     factoryStatus: FACTORY_CAPABILITY_STATUS,
     terms: {
       schema: params.schema || 'revmarket.publication-intent.v1',

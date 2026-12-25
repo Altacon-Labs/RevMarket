@@ -207,12 +207,17 @@ export default function CreateMarketModal({
   address,
   isWalletCurrent = () => true,
   escrow = null,
+  networkGuidance = null,
+  checkingNetwork = false,
+  onCheckNetwork,
   onClose,
   onCreate,
   fixtureMode: fixtureModeProp,
   collateralAllowlist,
   initialDraft = null,
 }) {
+  const walletWritable = networkGuidance ? networkGuidance.writesAllowed : Boolean(address);
+  const writesBlocked = Boolean(address && !walletWritable);
   const config = resolveModalCollateralConfig({
     fixtureMode: fixtureModeProp,
     collateralAllowlist,
@@ -239,10 +244,8 @@ export default function CreateMarketModal({
   const [selectedDraftId, setSelectedDraftId] = useState(readLastDraftId);
   const [draftsNotice, setDraftsNotice] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
   const [selectedCollateral, setSelectedCollateral] = useState(() => config.initialCollateral);
-
-  // ---- Draft / AI state ----
-  const [error, setError] = useState('');
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
   const [rulesDigest, setRulesDigest] = useState(null);
   const [rulesDigestLoading, setRulesDigestLoading] = useState(false);
@@ -291,7 +294,8 @@ export default function CreateMarketModal({
     setCategory(config.initialDraft?.category || 'Crypto');
     setSelectedCollateral(initialCollateral);
     setSavedRevision(config.initialDraft || null);
-    await fetchRulesDigestFromBackend();
+    setRulesDigest(null);
+    setRulesDigestError('');
     setSavedDraft(config.initialDraft ? {
       ...config.initialDraft,
       draftId: config.initialDraft.id ?? config.initialDraft.draftId,
@@ -378,6 +382,7 @@ export default function CreateMarketModal({
     origin: 'manual',
   };
   const draftAvailability = getDraftActionAvailability(savedDraft?.status);
+  const draftIsEditable = draftAvailability.canSave;
   const {payload: draftPayload} = buildDraftPayload(draftValues, {
     collateral: selectedCollateral,
   });
@@ -420,196 +425,12 @@ export default function CreateMarketModal({
   }
 
   // ---- Manual save (no AI) ----
-  async function handleSaveDraft() {
-    if (!question.trim()) {
-      setError('Enter a question before saving.');
-      return;
-    }
-    setError('');
-    setDraftSaved(false);
-    setSavingDraft(true);
-    try {
-      let pinnedCollateral;
-      try {
-        pinnedCollateral = pinCollateralForDraft(selectedCollateral, {
-          fixtureMode,
-          allowlist: collateralAllowlist,
-          catalog,
-        });
-      } catch (collateralErr) {
-        setError(collateralErr.message);
-        return;
-      }
-      const draftData = {...buildDraftData(), collateral: pinnedCollateral};
-      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
-
-      let next;
-      if (!savedDraft) {
-        const draft = await createDraft({...draftData, origin: 'manual'}, collateralOptions);
-        next = {draftId: draft.id, revisionId: draft.revisionId, revisionNumber: 1, contentHash: draft.contentHash};
-      } else {
-        const saved = await updateDraft(savedDraft.draftId, draftData, {
-          ...collateralOptions,
-          expectedRevisionId: savedDraft.revisionId,
-        });
-        next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
-      }
-      setSavedDraft(next);
-      setRevisionConflict(null);
-      setSavedRevision({
-        id: next.draftId,
-        revisionId: next.revisionId,
-        revisionNumber: next.revisionNumber,
-        contentHash: next.contentHash,
-        question: question.trim(),
-        category,
-        collateral: pinnedCollateral,
-        yesRule: yesRule.trim(),
-        noRule: noRule.trim(),
-        equalityRule: equalityRule.trim(),
-        fallbackRule: fallbackRule.trim(),
-        unavailableDataRule: unavailableDataRule.trim(),
-        tradingClose: draftData.tradingClose,
-      });
-      setDraftSaved(true);
-    } catch (err) {
-      if (err.status === 409 && err.body?.code === 'revision_conflict') {
-        setRevisionConflict({
-          currentRevisionId: err.body.currentRevisionId,
-          currentRevisionNumber: err.body.currentRevisionNumber,
-        });
-      } else {
-        setError(err.message || 'Draft save failed.');
-      }
-    } finally {
-      setSavingDraft(false);
-    }
-  }
-
-  // After a 409 conflict: save the user's current text as a new revision on top of the server's latest.
   async function handleSaveOverConflict() {
-    if (!revisionConflict) return;
-    setError('');
-    setDraftSaved(false);
-    setSavingDraft(true);
-    try {
-      let pinnedCollateral;
-      try {
-        pinnedCollateral = pinCollateralForDraft(selectedCollateral, {
-          fixtureMode,
-          allowlist: collateralAllowlist,
-          catalog,
-        });
-      } catch (collateralErr) {
-        setError(collateralErr.message);
-        return;
-      }
-      const draftData = {...buildDraftData(), collateral: pinnedCollateral};
-      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
-      const saved = await updateDraft(savedDraft.draftId, draftData, {
-        ...collateralOptions,
-        expectedRevisionId: revisionConflict.currentRevisionId,
-      });
-      const next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
-      setSavedDraft(next);
-      setRevisionConflict(null);
-      setSavedRevision({
-        id: next.draftId,
-        revisionId: next.revisionId,
-        revisionNumber: next.revisionNumber,
-        contentHash: next.contentHash,
-        question: question.trim(),
-        category,
-        collateral: pinnedCollateral,
-      });
-      setDraftSaved(true);
-    } catch (err) {
-      setError(err.message || 'Could not save over conflict.');
-    } finally {
-      setSavingDraft(false);
-    }
+    if (revisionConflict) await persistDraft(revisionConflict.currentRevisionId);
   }
 
-  // After a 409 conflict: discard local edits and reload the server's latest revision.
   async function handleReloadFromServer() {
-    if (!revisionConflict || !savedDraft) return;
-    setError('');
-    setSavingDraft(true);
-    try {
-      const {getDraft} = await import('../lib/backend.mjs');
-      const full = await getDraft(savedDraft.draftId);
-      const rev = full.revisions?.[0];
-      if (!rev) { setError('Could not reload draft.'); return; }
-      // Rehydrate all form fields from the server revision
-      setQuestion(rev.question || '');
-      setCategory(rev.category || 'General');
-      setKind(rev.metadata?.kind || (typeof rev.metadataJson === 'string' ? (JSON.parse(rev.metadataJson)?.kind || 'event') : 'event'));
-      setClosesAt(epochToDatetimeLocal(rev.tradingClose));
-      setYesRule(rev.yesRule || '');
-      setNoRule(rev.noRule || '');
-      setEqualityRule(rev.equalityRule || '');
-      const srcList = (() => {
-        const raw = rev.sourcesJson || rev.sources;
-        if (Array.isArray(raw)) return raw;
-        if (typeof raw === 'string') { try { return JSON.parse(raw); } catch { return []; } }
-        return [];
-      })();
-      setSources(srcList.join('\n'));
-      setFallbackRule(rev.fallbackRule || '');
-      setUnavailableDataRule(rev.unavailableDataRule || '');
-      if (rev.collateral) setSelectedCollateral(rev.collateral);
-      const next = {draftId: savedDraft.draftId, revisionId: rev.id, revisionNumber: rev.revisionNumber, contentHash: rev.contentHash};
-      setSavedDraft(next);
-      setSavedRevision({...rev, id: savedDraft.draftId, revisionId: rev.id});
-      setRevisionConflict(null);
-    } catch (err) {
-      setError(err.message || 'Could not reload draft from server.');
-    } finally {
-      setSavingDraft(false);
-    }
-  }
-
-  // Open a draft from MyDraftsPanel, rehydrating all fields
-  function handleSelectDraft({draft, revision, reviews}) {
-    setShowMyDrafts(false);
-    if (!revision) return;
-    setQuestion(revision.question || '');
-    setCategory(revision.category || 'General');
-    // Restore kind from metadata_json
-    const meta = (() => {
-      if (revision.metadataJson) {
-        try { return JSON.parse(revision.metadataJson); } catch { return {}; }
-      }
-      return revision.metadata || {};
-    })();
-    setKind(meta.kind || 'event');
-    setClosesAt(epochToDatetimeLocal(revision.tradingClose));
-    setYesRule(revision.yesRule || '');
-    setNoRule(revision.noRule || '');
-    setEqualityRule(revision.equalityRule || '');
-    const srcList = (() => {
-      const raw = revision.sourcesJson || revision.sources;
-      if (Array.isArray(raw)) return raw;
-      if (typeof raw === 'string') { try { return JSON.parse(raw); } catch { return []; } }
-      return [];
-    })();
-    setSources(srcList.join('\n'));
-    setFallbackRule(revision.fallbackRule || '');
-    setUnavailableDataRule(revision.unavailableDataRule || '');
-    if (revision.collateral) setSelectedCollateral(revision.collateral);
-    const next = {draftId: draft.id, revisionId: revision.id, revisionNumber: revision.revisionNumber, contentHash: revision.contentHash};
-    setSavedDraft(next);
-    setSavedRevision({...revision, id: draft.id, revisionId: revision.id});
-    setRevisionConflict(null);
-    setAiSuggestions(null);
-    setDraftSaved(false);
-    setError('');
-    // If draft is not in an editable state, mark read-only
-    if (!['draft', 'changes_requested'].includes(draft.status)) {
-      setReadOnlyStatus(draft.status);
-    } else {
-      setReadOnlyStatus(null);
-    }
+    if (savedDraft) await openSavedDraft(savedDraft.draftId);
   }
 
   async function handleAiAssist(overwriteRevisionId) {
@@ -879,7 +700,7 @@ export default function CreateMarketModal({
     }
   }
 
-  async function persistDraft() {
+  async function persistDraft(expectedRevisionOverride) {
     const localErrors = validateDraftSave(draftValues);
     if (!question.trim()) localErrors.question = 'Question is required before saving.';
     if (Object.keys(localErrors).some(key => localErrors[key])) {
@@ -909,7 +730,7 @@ export default function CreateMarketModal({
       } else {
         const updated = await updateDraft(savedDraft.draftId, payload, {
           ...collateralOptions,
-          expectedRevisionId: savedDraft.revisionId,
+          expectedRevisionId: Number.isSafeInteger(expectedRevisionOverride) ? expectedRevisionOverride : savedDraft.revisionId,
         });
         next = {
           ...savedDraft,
@@ -1015,6 +836,11 @@ export default function CreateMarketModal({
     event.preventDefault();
     setError('');
     setUploadFailed(false);
+    if (writesBlocked) {setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet.'); return;}
+    if (writesBlocked) {
+      setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet before creating a market.');
+      return;
+    }
     const formEl = event.currentTarget;
     const data = new FormData(formEl);
     try {
@@ -1023,7 +849,7 @@ export default function CreateMarketModal({
       if (imageFile && imageFile.size > 5 * 1024 * 1024) throw new Error('Choose an image smaller than 5 MB.');
       await onCreate({
         kind,
-        category: category || 'general',
+        category: data.get('category') || 'general',
         question: data.get('question'),
         asset: data.get('asset'),
         target: data.get('target'),
@@ -1075,110 +901,6 @@ export default function CreateMarketModal({
         </p>}
       </section>
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
-        <div className="form-row">
-          <label>Market type
-            <select value={kind} onChange={event => setKind(event.target.value)}>
-              <option value="event">Event</option>
-              <option value="price">Price</option>
-            </select>
-          </label>
-          <label>Category
-            <select name="category" value={category} onChange={event => setCategory(event.target.value)}>
-              <option value="Crypto">Crypto</option>
-              <option value="Sports">Sports</option>
-              <option value="Food & Dining">Food & Dining</option>
-              <option value="Politics">Politics</option>
-              <option value="Tech & Science">Tech & Science</option>
-              <option value="Culture & Entertainment">Culture & Entertainment</option>
-              <option value="General">General</option>
-            </select>
-          </label>
-        </div>
-
-        {readOnlyStatus && (
-          <div
-            className="form-note"
-            role="status"
-            style={{padding: '8px 12px', background: 'rgba(255,255,255,0.05)', borderRadius: '6px', marginBottom: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center'}}
-          >
-            <span>
-              Proposal collateral (draft review only)
-              {fixtureMode && <span className="field-optional">Testnet synthetic fixtures enabled</span>}
-            </span>
-            <select
-              name="collateral"
-              aria-label="Collateral asset"
-              value={selectedCollateral}
-              onChange={event => {
-                setSelectedCollateral(event.target.value);
-                setError('');
-              }}
-            >
-              {(!resolvedCollateral.available || resolvedCollateral.legacy) && (
-                <option value={selectedCollateral}>
-                  {resolvedCollateral.optionLabel}
-                </option>
-              )}
-              {catalog.map(entry => (
-                <option key={entry.contractId} value={entry.contractId}>
-                  {entry.optionLabel}
-                </option>
-              ))}
-            </select>
-          </label>
-          {duplicateCodesInCatalog.size > 0 && (
-            <p className="form-note" style={{marginTop: '6px', lineHeight: '18px'}}>
-              Multiple Testnet assets share the code <strong>{[...duplicateCodesInCatalog].join(', ')}</strong>. Verify the exact SEP-11 issuer G-address and derived Stellar Asset Contract C-address below.
-            </p>
-          )}
-        </div>
-        {kind === 'event' && <div>
-          <label>Question
-            <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
-              <input name="question" value={question} onChange={e => {setQuestion(e.target.value); setFieldErrors(previous => ({...previous, question: undefined}));}} required maxLength="512" aria-invalid={Boolean(fieldErrors.question)} aria-describedby={fieldErrors.question ? 'question-error' : undefined} placeholder="Use a precise, verifiable yes/no question" style={{flex: 1}} />
-              <button type="button" className="button button-secondary" aria-busy={aiLoading} disabled={aiLoading || busy || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
-                {aiLoading ? 'Analyzing…' : 'Improve with AI'}
-              </button>
-            </div>
-            <FieldError name="question" errors={fieldErrors} />
-          </label>
-          {revisionConflict && <div className="form-note" role="alert" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-            <p><PhosphorIcon name="info" size={14} /> This draft was changed in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is still here; nothing was overwritten.</p>
-            <button type="button" className="button button-secondary" disabled={aiLoading || busy || !address} onClick={() => handleAiAssist(revisionConflict.currentRevisionId)}>Save my version as a new revision</button>
-          </div>}
-          <AiAssistStatus
-            state={aiError?.code || (aiLoading ? 'busy' : null)}
-            message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
-            onRetry={() => handleAiAssist()}
-            retryDisabled={aiLoading || busy}
-          />
-          {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-            <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
-            {aiSuggestionsStale && <p className="form-error">
-              These suggestions were generated for this revision, but the draft or form has changed since. They cannot be applied to the current values.
-            </p>}
-            {aiSuggestions.suggestions.suggestedQuestion && <div>
-              <p>Suggested: {aiSuggestions.suggestions.suggestedQuestion}</p>
-              <button
-                type="button"
-                className="button button-secondary"
-                style={{fontSize: '12px', padding: '4px 8px'}}
-                onClick={() => setShowMyDrafts(true)}
-              >
-                Switch draft
-              </button>
-            )}
-          </div>
-        )}
-
-        {savedDraft && !readOnlyStatus && (
-          <p className="form-note" style={{fontSize: '12px', margin: '0 0 8px'}}>
-            <PhosphorIcon name="floppy-disk" size={12} /> Draft #{savedDraft.draftId} · revision {savedDraft.revisionNumber}
-            {draftSaved && <span style={{color: '#28c881', marginLeft: '8px'}}>Saved</span>}
-          </p>
-        )}
-
-        <form className="dialog-form" onSubmit={submit}>
           <div className="form-row">
             <label>Market type
               <select value={kind} disabled={!draftIsEditable} onChange={event => { setKind(event.target.value); setDraftSaved(false); }}>
@@ -1266,7 +988,7 @@ export default function CreateMarketModal({
                   <button
                     type="button"
                     className="button button-secondary"
-                    disabled={savingDraft || busy}
+                    disabled={draftBusy || busy}
                     onClick={handleSaveOverConflict}
                   >
                     Save my version as revision {revisionConflict.currentRevisionNumber + 1}
@@ -1274,7 +996,7 @@ export default function CreateMarketModal({
                   <button
                     type="button"
                     className="button button-secondary"
-                    disabled={savingDraft || busy}
+                    disabled={draftBusy || busy}
                     onClick={handleReloadFromServer}
                   >
                     Reload server revision {revisionConflict.currentRevisionNumber}
@@ -1300,7 +1022,6 @@ export default function CreateMarketModal({
               onRejectAll={handleRejectAiSuggestions}
             />
           </div>}
-        </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
         <label>Trading close (UTC)
           <input name="closes" type="datetime-local" required value={closes} onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined}));}} aria-invalid={Boolean(fieldErrors.tradingClose)} aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined} />
@@ -1409,23 +1130,31 @@ export default function CreateMarketModal({
             ? <>Stakes in this market are escrowed in <strong>{escrow.label}</strong> (contract {escrow.contractId}), set by the deployed market contract. The proposal collateral above is saved with drafts only.</>
             : 'Reading the escrow asset from the market contract…')}
         </p>}
+        {writesBlocked && (
+          <NetworkGuidanceBanner
+            guidance={networkGuidance}
+            checkingNetwork={checkingNetwork}
+            onCheckNetwork={onCheckNetwork}
+            variant="compact"
+          />
+        )}
         {error && <p className="form-error" role="alert">{error}</p>}
-        {uploadFailed && <button type="button" className="button button-secondary" disabled={busy} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
+        {uploadFailed && <button type="button" className="button button-secondary" disabled={busy || writesBlocked} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
         <div className="dialog-actions" style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
           <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || !draftAvailability.canSave} onClick={persistDraft}>
+          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSave} onClick={persistDraft}>
             {draftBusy ? 'Saving…' : savedDraft ? 'Save revision' : 'Save draft'}
           </button>
-          <button type="button" className="button button-primary" disabled={draftBusy || busy || previewMode || !draftAvailability.canSubmit} onClick={submitForReview}>
+          <button type="button" className="button button-primary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSubmit} onClick={submitForReview}>
             {savedDraft?.status === 'changes_requested' ? 'Save & resubmit' : 'Submit for review'}
           </button>
           {draftAvailability.canWithdraw && (
-            <button type="button" className="button button-quiet" disabled={draftBusy || busy || previewMode} onClick={withdrawProposal}>Withdraw proposal</button>
+            <button type="button" className="button button-quiet" disabled={draftBusy || busy || previewMode || writesBlocked} onClick={withdrawProposal}>Withdraw proposal</button>
           )}
         </div>
         {!draftAvailability.canSubmit && draftAvailability.reason && <p className="form-note" role="status">{draftAvailability.reason}</p>}
         <p className="form-note">Reviewed submissions are saved off-chain first. &ldquo;Create on testnet&rdquo; remains the separate direct on-chain action.</p>
-        <div className="dialog-actions"><button className="button button-primary" disabled={busy || previewMode || !escrow?.label}>{previewMode ? 'Preview only' : busy ? 'Submitting…' : 'Create on testnet'}</button></div>
+        <div className="dialog-actions"><button className="button button-primary" aria-disabled={writesBlocked || undefined} disabled={busy || previewMode || !escrow?.label}>{previewMode ? 'Preview only' : writesBlocked ? 'Switch Freighter to Testnet' : busy ? 'Submitting…' : 'Create on testnet'}</button></div>
       </form>
     </section>
   </div>;

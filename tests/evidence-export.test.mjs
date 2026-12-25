@@ -380,3 +380,143 @@ test('CLI: missing --out, extra arguments, repeated and unknown options are usag
   }
   await assertEmpty(out);
 });
+
+// ── v2 export tests ──────────────────────────────────────────────────────────
+
+import {exportEvidenceV2} from '../service/evidence-export.mjs';
+
+const V2_PRICE_DIGEST = '7cc66dcae1e2479b538550a2894867dfc831e60e5861068c91d19473b6357fcf';
+const V2_EVENT_DIGEST = '5d0f6ac5c68d40dc68c1155295641c0c5d79bd8f234a94a9dbf5d3afb6700e00';
+const V2_CONTRACT_ID = 'CCRZ7JKPNKRLPJO5XWF5WBBDOIU3UXCNP3PDEQ3YHYV4CVDC6WTHZ323';
+
+const v2PriceFixture = () => readFile(join(repoRoot, 'tests', 'fixtures', 'evidence-v2', 'valid-price.json'));
+const v2EventFixture = () => readFile(join(repoRoot, 'tests', 'fixtures', 'evidence-v2', 'valid-event.json'));
+
+test('V2 AC1: price fixture exports byte-identically, hashes correctly, leaves no temp files', async t => {
+  const {root, out} = await setup(t);
+  const source = await v2PriceFixture();
+  await store(root, source, `${V2_PRICE_DIGEST}.json`);
+  const result = await exportEvidenceV2({root, digest: V2_PRICE_DIGEST, out});
+  const outFile = join(await realpath(out), `${V2_PRICE_DIGEST}.json`);
+  assert.deepEqual(result, {digest: V2_PRICE_DIGEST, bytes: source.length, outFile, contractId: V2_CONTRACT_ID, marketId: 0});
+  const exported = await readFile(outFile);
+  assert.ok(exported.equals(source));
+  assert.equal(sha256(exported), V2_PRICE_DIGEST);
+  // No temp files left behind
+  assert.deepEqual(await listing(out), [`${V2_PRICE_DIGEST}.json`]);
+  assert.deepEqual(await listing(root), [`${V2_PRICE_DIGEST}.json`]);
+});
+
+test('V2 AC1: event fixture exports byte-identically; marketId is null', async t => {
+  const {root, out} = await setup(t);
+  const source = await v2EventFixture();
+  await store(root, source, `${V2_EVENT_DIGEST}.json`);
+  const result = await exportEvidenceV2({root, digest: V2_EVENT_DIGEST, out});
+  const outFile = join(await realpath(out), `${V2_EVENT_DIGEST}.json`);
+  assert.deepEqual(result, {digest: V2_EVENT_DIGEST, bytes: source.length, outFile, contractId: V2_CONTRACT_ID, marketId: null});
+  const exported = await readFile(outFile);
+  assert.ok(exported.equals(source));
+  assert.equal(sha256(exported), V2_EVENT_DIGEST);
+});
+
+test('V2 AC2: invalid digest is rejected before any filesystem access', async t => {
+  const {out} = await setup(t);
+  const missingRoot = join(out, 'does-not-exist');
+  for (const digest of [V2_PRICE_DIGEST.toUpperCase(), V2_PRICE_DIGEST.slice(0, 63), '', null, 123]) {
+    await expectCode(exportEvidenceV2({root: missingRoot, digest, out}), 'INVALID_DIGEST');
+  }
+  await assertEmpty(out);
+});
+
+test('V2 AC2: a flipped byte fails with DIGEST_MISMATCH', async t => {
+  const {root, out} = await setup(t);
+  const bytes = await v2PriceFixture(); bytes[0] ^= 0x01;
+  await store(root, bytes, `${V2_PRICE_DIGEST}.json`);
+  await expectCode(exportEvidenceV2({root, digest: V2_PRICE_DIGEST, out}), 'DIGEST_MISMATCH');
+  await assertEmpty(out);
+});
+
+test('V2 AC2: a v1 evidence file is rejected as not valid v2 evidence', async t => {
+  const {root, out} = await setup(t);
+  const v1Bytes = await fixtureBytes();
+  await store(root, v1Bytes, `${FIXTURE_DIGEST}.json`);
+  await assert.rejects(
+    exportEvidenceV2({root, digest: FIXTURE_DIGEST, out}),
+    e => {
+      assert.ok(e instanceof EvidenceExportError, `expected EvidenceExportError, got ${e}`);
+      // EvidenceSchemaError code is forwarded; v1 looks like UNSUPPORTED_VERSION or UNKNOWN_FIELD etc.
+      assert.ok(e.code !== undefined, 'error must have a code');
+      return true;
+    }
+  );
+  await assertEmpty(out);
+});
+
+test('V2 AC2: non-canonical bytes (pretty-printed v2 JSON) fail with NON_CANONICAL', async t => {
+  const {root, out} = await setup(t);
+  // Pretty-print the valid-price fixture — same data, different bytes, not RFC 8785 canonical.
+  const parsed = JSON.parse((await v2PriceFixture()).toString('utf8'));
+  const pretty = Buffer.from(JSON.stringify(parsed, null, 2), 'utf8');
+  const digest = await store(root, pretty);
+  await expectCode(exportEvidenceV2({root, digest, out}), 'NON_CANONICAL');
+  await assertEmpty(out);
+});
+
+test('V2 AC2: an existing output file is never overwritten', async t => {
+  const {root, out} = await setup(t);
+  await store(root, await v2PriceFixture(), `${V2_PRICE_DIGEST}.json`);
+  const existing = Buffer.from('operator copy, keep');
+  await writeFile(join(out, `${V2_PRICE_DIGEST}.json`), existing);
+  await expectCode(exportEvidenceV2({root, digest: V2_PRICE_DIGEST, out}), 'OUTPUT_EXISTS');
+  assert.ok((await readFile(join(out, `${V2_PRICE_DIGEST}.json`))).equals(existing));
+});
+
+test('V2 AC2: a missing output directory is not created', async t => {
+  const {root, out} = await setup(t);
+  await store(root, await v2PriceFixture(), `${V2_PRICE_DIGEST}.json`);
+  await expectCode(exportEvidenceV2({root, digest: V2_PRICE_DIGEST, out: join(out, 'typo')}), 'OUT_NOT_FOUND');
+  await assertEmpty(out);
+});
+
+test('V2 AC3: output inside or equal to the evidence root is refused', async t => {
+  const {root} = await setup(t);
+  await store(root, await v2PriceFixture(), `${V2_PRICE_DIGEST}.json`);
+  await expectCode(exportEvidenceV2({root, digest: V2_PRICE_DIGEST, out: root}), 'OUT_INSIDE_ROOT');
+  assert.deepEqual(await listing(root), [`${V2_PRICE_DIGEST}.json`]);
+});
+
+test('V2 AC3: a missing or non-directory root fails clearly', async t => {
+  const {root, out} = await setup(t);
+  await expectCode(exportEvidenceV2({root: join(root, 'missing'), digest: V2_PRICE_DIGEST, out}), 'ROOT_NOT_FOUND');
+  await writeFile(join(root, 'file'), 'x');
+  await expectCode(exportEvidenceV2({root: join(root, 'file'), digest: V2_PRICE_DIGEST, out}), 'ROOT_NOT_DIRECTORY');
+  await expectCode(exportEvidenceV2({root: '', digest: V2_PRICE_DIGEST, out}), 'INVALID_ARGUMENT');
+  await assertEmpty(out);
+});
+
+test('V2 CLI: --v2 flag exports, prints one JSON line, refuses a second export', async t => {
+  const {root, out} = await setup(t);
+  await store(root, await v2PriceFixture(), `${V2_PRICE_DIGEST}.json`);
+  const first = cli([V2_PRICE_DIGEST, '--out', out, '--v2'], {EVIDENCE_DIR: root});
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stderr, '');
+  const lines = first.stdout.trim().split('\n');
+  assert.equal(lines.length, 1);
+  const summary = JSON.parse(lines[0]);
+  assert.equal(summary.digest, V2_PRICE_DIGEST);
+  assert.equal(summary.marketId, 0);
+  assert.equal(summary.contractId, V2_CONTRACT_ID);
+  assert.equal(sha256(await readFile(summary.outFile)), V2_PRICE_DIGEST);
+  const second = cli([V2_PRICE_DIGEST, '--out', out, '--v2'], {EVIDENCE_DIR: root});
+  assert.equal(second.status, 1);
+  assert.match(second.stderr, /^evidence:export failed \[OUTPUT_EXISTS\]: /);
+});
+
+test('V2 CLI: --v2 repeated is a usage error', async t => {
+  const {root, out} = await setup(t);
+  await store(root, await v2PriceFixture(), `${V2_PRICE_DIGEST}.json`);
+  const run = cli([V2_PRICE_DIGEST, '--out', out, '--v2', '--v2'], {EVIDENCE_DIR: root});
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /\[USAGE\]/);
+  await assertEmpty(out);
+});

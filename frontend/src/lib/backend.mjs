@@ -616,7 +616,9 @@ export async function signInActivity(address, isCurrent = () => true) {
   const fixtureWallet = import.meta.env?.VITE_E2E_TEST_MODE === 'true'
     ? window.__REVMARKET_E2E__?.wallet
     : null;
-  const signMessage = fixtureWallet?.signMessage || freighter.signMessage || freighter.default?.signMessage;
+  const signMessage = fixtureWallet?.signMessage
+    ? (...args) => fixtureWallet.signMessage(...args)
+    : (freighter.signMessage || freighter.default?.signMessage);
   await checkWallet(address);
   assertCurrent();
   const challenge = await api('/auth/challenge', {method: 'POST', body: {wallet: address}});
@@ -864,8 +866,9 @@ export async function getReviewQueue({signal} = {}) {
   return result.queue;
 }
 
-export async function submitReview(draftId, {decision, reason, expiry, expectedRevisionId}) {
+export async function submitReview(draftId, {decision, reason, reasonCategory, expiry, expectedRevisionId}) {
   const body = {decision, reason, expectedRevisionId};
+  if (reasonCategory !== undefined) body.reasonCategory = reasonCategory;
   if (expiry !== undefined) body.expiry = expiry;
   return await api(`/drafts/${draftId}/review`, {method: 'POST', body});
 }
@@ -910,6 +913,10 @@ export function validateReviewerWallet(input) {
 
 export async function getCurrentSession({signal} = {}) {
   return await api('/me', {signal});
+}
+
+export async function getPublicStatus({signal} = {}) {
+  return await api('/status', {signal});
 }
 
 export async function getAdminNetwork({signal} = {}) {

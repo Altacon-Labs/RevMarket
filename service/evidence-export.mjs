@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, open, readFile, realpath, stat, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+import { parseEvidenceV2Bytes } from '../shared/evidence-v2.mjs';
 
 export const MAX_EVIDENCE_BYTES = 1024 * 1024; // Same limit as the in-browser verifier (docs/issues/F03-evidence-verifier.md).
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -159,5 +160,35 @@ export async function exportEvidence({root, digest, out, maxBytes = MAX_EVIDENCE
   const realOut = await resolveDirectory(out, 'Output', 'OUT_NOT_FOUND', 'OUT_NOT_DIRECTORY');
   if (isInside(realRoot, realOut)) fail('OUT_INSIDE_ROOT', 'Output directory must be outside the evidence root');
   const outFile = await publish(realOut, digest, bytes);
+  return {digest, bytes: bytes.length, outFile, contractId, marketId};
+}
+
+// Export a revmarket.evidence.v2 package stored under the evidence root.
+// The file must be byte-for-byte canonical RFC 8785 JSON whose SHA-256 equals
+// the requested digest (enforced by parseEvidenceV2Bytes with strictCanonical:true).
+// Nothing is written until every check passes; an existing output file is never overwritten.
+export async function exportEvidenceV2({root, digest, out, maxBytes = MAX_EVIDENCE_BYTES} = {}) {
+  // 1. Validate digest format before any filesystem access.
+  if (typeof digest !== 'string' || !DIGEST.test(digest)) fail('INVALID_DIGEST', 'Digest must be exactly 64 lowercase hexadecimal characters');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) fail('INVALID_ARGUMENT', 'maxBytes must be a positive integer');
+  // 2. Resolve the evidence root (may itself be a symlink or junction to a real directory).
+  const realRoot = await resolveDirectory(root, 'Evidence root', 'ROOT_NOT_FOUND', 'ROOT_NOT_DIRECTORY');
+  // 3-4. Confine, size-check and read the stored bytes, then verify the hash.
+  const bytes = await readCandidate(realRoot, digest, maxBytes);
+  const actual = sha256(bytes);
+  if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
+  // 5. Validate as a canonical v2 package (parseEvidenceV2Bytes throws EvidenceSchemaError on any failure).
+  //    Re-wrap as EvidenceExportError so callers see a consistent error class.
+  let payload;
+  try {
+    ({payload} = parseEvidenceV2Bytes(bytes, {maxBytes, strictCanonical: true}));
+  } catch (e) {
+    fail(e.code ?? 'NOT_V2_EVIDENCE', `Evidence file is not valid v2 evidence: ${e.message}`);
+  }
+  // 6. Publish into an existing directory outside the root, never overwriting.
+  const realOut = await resolveDirectory(out, 'Output', 'OUT_NOT_FOUND', 'OUT_NOT_DIRECTORY');
+  if (isInside(realRoot, realOut)) fail('OUT_INSIDE_ROOT', 'Output directory must be outside the evidence root');
+  const outFile = await publish(realOut, digest, bytes);
+  const {contractId, marketId} = payload.market;
   return {digest, bytes: bytes.length, outFile, contractId, marketId};
 }
