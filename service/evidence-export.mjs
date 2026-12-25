@@ -152,6 +152,11 @@ async function publish(realOut, digest, bytes) {
   }
 }
 
+/**
+ * Read and verify evidence bytes from the configured store without writing anywhere.
+ * Returns {digest, bytes, contractId, marketId} on success; throws EvidenceExportError on any failure.
+ * This is the read path used by the HTTP evidence-serve endpoint (backend/app.mjs GET /api/evidence/:digest).
+ */
 // Read-only retrieval of the exact stored bytes for digest-scoped serving.
 // Unlike exportEvidence, this accepts any evidence package version because the
 // digest commitment binds the bytes; schema-specific checks stay with the caller.
@@ -162,6 +167,8 @@ export async function readEvidenceBytes({root, digest, maxBytes = MAX_EVIDENCE_B
   const bytes = await readCandidate(realRoot, digest, maxBytes);
   const actual = sha256(bytes);
   if (actual !== digest) fail('DIGEST_MISMATCH', `Evidence bytes hash to ${actual}, expected ${digest}`);
+  const {contractId, marketId} = validateV1(bytes);
+  return {digest, bytes, contractId, marketId};
   return bytes;
 }
 

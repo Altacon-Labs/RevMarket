@@ -23,6 +23,7 @@ import {
   RateLimitError,
   createScopedRateLimiter,
 } from './limiter.mjs';
+import {EvidenceExportError,readEvidenceBytes} from '../service/evidence-export.mjs';
 
 const cookieName='revmarket_session';
 const maxImageBytes=5*1024*1024;
@@ -999,6 +1000,29 @@ export function createApi(options={}){
         try{db.prepare('DELETE FROM challenges WHERE wallet=?').run(wallet);db.prepare('DELETE FROM users WHERE wallet=?').run(wallet);db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
         return send(200,{deleted:true,onChainDataUnchanged:true},{'Set-Cookie':cookie('',0)});
       }
+      // GET /api/evidence/:digest — serve validated evidence bytes from the configured store
+      if(req.method==='GET'&&/^\/api\/evidence\/[0-9a-f]{64}$/.test(url.pathname)){
+        if(!evidenceRoot)throw new ApiError(404,'Evidence store is not configured');
+        const digest=url.pathname.slice('/api/evidence/'.length);
+        let result;
+        try{
+          result=await readEvidenceBytes({root:evidenceRoot,digest});
+        }catch(e){
+          if(e instanceof EvidenceExportError){
+            if(e.code==='EVIDENCE_NOT_FOUND')throw new ApiError(404,'Evidence not found');
+            if(e.code==='INVALID_DIGEST'||e.code==='INVALID_ARGUMENT')throw new ApiError(400,'Evidence request invalid: '+e.code);
+            // Tampered file, oversized file, symlink, schema mismatch: refuse to serve but do not echo internal detail
+            throw new ApiError(422,'Evidence failed integrity or schema check');
+          }
+          throw e;
+        }
+        const evidenceHeaders={...headers,'Content-Type':'application/json; charset=utf-8','Content-Length':String(result.bytes.length),'Cache-Control':'no-store'};
+        res.writeHead(200,evidenceHeaders);
+        return res.end(result.bytes);
+      }
+      // GET /api/evidence/:digest with wrong-case or malformed digest
+      if(req.method==='GET'&&/^\/api\/evidence\//.test(url.pathname)){
+        throw new ApiError(400,'Digest must be exactly 64 lowercase hexadecimal characters');
       // GET /api/evidence/:digest — digest-scoped read-only download of exact stored evidence bytes.
       if(url.pathname.startsWith('/api/evidence/')&&(req.method==='GET'||req.method==='HEAD')){
         const evidenceDigest=url.pathname.slice('/api/evidence/'.length);
