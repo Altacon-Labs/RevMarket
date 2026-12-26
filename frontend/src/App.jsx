@@ -4,6 +4,7 @@ import {createClient, Networks, normalizeMarket, sc} from '../../shared/stellar.
 import {formatAmount} from '../../shared/amount.mjs';
 import {connect, checkWallet, signer, getExistingWalletState, connectWithNetwork, watchWallet, requestFreighterTestnetSwitch} from './lib/wallet.mjs';
 import {classifyNetworkDetails, createIdleSwitchRequest, reconcileSwitchRequestWithObservation, buildNetworkGuidance} from './lib/wallet-network.mjs';
+import {assertWriteAccess, classifyMarketDataState, evaluateWriteAccess} from './lib/visitor-browse.mjs';
 import PhosphorIcon from './icons/PhosphorIcon.jsx';
 import {api, clearActivitySession, getCurrentSession, listModeratedListings, logoutActivity, reportActivity, uploadMarketImage} from './lib/backend.mjs';
 import {discoverWalletMarketIds, computeExtraMarketIds, hasOpenAmount, describeCoverage} from './lib/position-discovery.mjs';
@@ -70,6 +71,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   const walletWritable = networkGuidance.writesAllowed;
   const writesBlocked = Boolean(address && !walletWritable);
   const [markets, setMarkets] = useState([]);
+  const [marketDataState, setMarketDataState] = useState(() => classifyMarketDataState({client, source: env.VITE_READ_ACCOUNT || ''}));
+  const writeAccess = evaluateWriteAccess({address, walletWritable, marketDataState, networkGuidance});
   const [positions, setPositions] = useState({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -180,14 +183,16 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     }
     try {
       if (!client || !source) {
+        setMarketDataState(classifyMarketDataState({client, source}));
         setMarkets(MOCK_MARKETS);
         return;
       }
       const count = await client.read(source, 'count');
       if (count > 1000) throw new Error('Market list exceeds supported limit');
       if (count === 0) {
-        // Fallback to mock data so platform is interactive while contracts are clean
-        setMarkets(MOCK_MARKETS);
+        setMarketDataState(classifyMarketDataState({client, source, count: 0}));
+        setMarkets([]);
+        setPositions({});
         return;
       }
 
@@ -229,12 +234,15 @@ export default function App({privyEnabled = false, ready = false, authenticated 
       }
 
       if (currentSource.current !== source) return;
+      setMarketDataState(classifyMarketDataState({client, source, count}));
       setMarkets(nextMarkets.sort((a, b) => b.id - a.id));
       setPositions(nextPositions);
       setPositionCoverage({complete: coverageComplete, hasGaps: coverageHasGaps, extraCount});
     } catch (err) {
-      // In preview mode or RPC offline, serve interactive mock data smoothly
-      setMarkets(MOCK_MARKETS);
+      if (currentSource.current !== source) return;
+      setMarketDataState(classifyMarketDataState({client, source, error: err}));
+      setMarkets([]);
+      setPositions({});
     } finally {
       if (isInitial) {
         setLoading(false);
@@ -277,9 +285,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
   }
 
   async function send(method, args, marketId = null) {
+    assertWriteAccess({address, walletWritable, marketDataState, networkGuidance});
     if (!client) throw new Error('On-chain actions are unavailable in preview mode.');
-    if (!address) throw new Error('Connect Freighter first');
-    if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
     await checkWallet(address);
     setMessage('Review the transaction in Freighter; awaiting confirmation…');
     const result = await client.write(address, signer(address), method, args);
@@ -318,12 +325,13 @@ export default function App({privyEnabled = false, ready = false, authenticated 
 
   async function openTransactionPreview(request) {
     if (actionLock.current) return;
-    if (!client) {
-      setMessage('On-chain actions are unavailable in preview mode.');
+    const access = evaluateWriteAccess({address, walletWritable, marketDataState, networkGuidance});
+    if (!access.allowed) {
+      setMessage(access.reason);
       return;
     }
-    if (!address) {
-      setMessage('Connect Freighter first');
+    if (!client) {
+      setMessage('On-chain actions are unavailable in preview mode.');
       return;
     }
     const liveRequest = liveRequestFor(request);
@@ -503,8 +511,7 @@ export default function App({privyEnabled = false, ready = false, authenticated 
 
   async function createMarket({kind, category, question, asset, target, closes, description, imageFile}) {
     const prepared = prepareLegacyCreate({kind, category, question, asset, target, closes, description, hasArtwork: Boolean(imageFile)}, {now: Math.floor(Date.now() / 1000)});
-    if (!address) throw new Error('Connect Freighter first');
-    if (!walletWritable) throw new Error(networkGuidance.writeBlockedReason);
+    assertWriteAccess({address, walletWritable, marketDataState, networkGuidance});
 
     let imageCid = '';
     if (imageFile) {
@@ -599,7 +606,8 @@ export default function App({privyEnabled = false, ready = false, authenticated 
     positions,
     busy,
     now,
-    previewMode,
+    previewMode: previewMode || marketDataState.isDemo || marketDataState.isUnavailable,
+    marketDataState,
     loading,
     search,
     onSearch: setSearch,
@@ -644,13 +652,21 @@ export default function App({privyEnabled = false, ready = false, authenticated 
         {message && <p className="status-message" role="status" aria-live="polite" aria-atomic="true">{message}</p>}
         {location.pathname.startsWith('/markets') && location.state?.listingExit && <section className="workspace-panel" role="status"><p>Market #{location.state.listingExit.marketId} was hidden from discovery. Reason: {location.state.listingExit.reason}</p><button className="button button-secondary" onClick={() => routerNavigate(location.pathname, {replace: true, state: null})}>Dismiss</button></section>}
         {location.pathname.startsWith('/markets') && moderationEnabled && moderationError && <section className="workspace-panel" role="alert"><p>Discovery is unavailable until moderation can be checked. Direct links and positions remain available. {moderationError}</p><button className="button button-secondary" onClick={refreshModeration}>Retry</button></section>}
+        {location.pathname.startsWith('/markets') && marketDataState.banner && (
+          <section className="workspace-panel" role={marketDataState.isUnavailable ? 'alert' : 'status'}>
+            <p><strong>{marketDataState.label}:</strong> {marketDataState.banner}</p>
+            {marketDataState.isUnavailable && (
+              <button type="button" className="button button-secondary" disabled={busy} onClick={() => runAction(() => refresh(true))}>Retry</button>
+            )}
+          </section>
+        )}
         {location.pathname.startsWith('/markets') && <GuidanceChecklist key={address || 'anonymous'} address={address} />}
         <Routes>
           <Route path="/" element={<Navigate to="/markets" replace />} />
           <Route path="/markets" element={<><div className="page-heading"><div><p className="eyebrow">PREDICTION MARKETS</p><h1>Prediction markets</h1></div></div><MarketGrid {...marketProps} showLiveRow /></>} />
           <Route path="/markets/price" element={<><div className="page-heading"><div><p className="eyebrow">PRICE MARKETS</p><h1>Price markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Price')} /></>} />
           <Route path="/markets/event" element={<><div className="page-heading"><div><p className="eyebrow">EVENT MARKETS</p><h1>Event markets</h1></div></div><MarketGrid {...marketProps} markets={matchingMarkets.filter(market => market.kind === 'Event')} /></>} />
-          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} busy={busy} now={now} previewMode={previewMode} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
+          <Route path="/event/:slug" element={<MarketDetailPage markets={markets} positions={positions} address={address} source={source} client={client} contractId={env.VITE_CONTRACT_ID} loading={loading} networkGuidance={networkGuidance} marketDataState={marketDataState} writeAccess={writeAccess} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} busy={busy} now={now} previewMode={previewMode || marketDataState.isDemo || marketDataState.isUnavailable} onPredict={predict} onClaim={claimPosition} onRequest={requestResolution} />} />
           <Route path="/positions" element={<><div className="page-heading"><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Open positions</h1></div><button className="button button-quiet" disabled={busy || !client} onClick={() => runAction(refresh)}>Refresh</button></div><StatsBar stats={stats} /><section className="workspace-panel"><div className="panel-heading"><div><h2>Positions</h2><p>{positionRows.length} position{positionRows.length !== 1 ? 's' : ''} loaded from the contract{positionCoverage.extraCount > 0 ? ` (${positionCoverage.extraCount} from earlier markets)` : ''}</p></div></div>{!positionCoverage.complete && address && <p className="status-message" role="status" aria-live="polite">{positionCoverage.hasGaps ? 'Position history may be incomplete — the activity indexer has gaps. Some older positions could be missing.' : 'Scanning older markets for your positions; coverage may be partial.'}</p>}<PositionTable rows={visiblePositionRows} busy={busy} writesBlocked={writesBlocked} onClaim={claimPosition} onRequest={requestResolution} /></section></>} />
           <Route path="/profile" element={<ProfilePage address={address} busy={busy} authEnabled={privyEnabled && ready} authenticated={authenticated} user={user} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onLogin={onLogin} onLogout={logoutApp} onConnect={() => runAction(connectWallet)} onDisconnect={() => runAction(disconnectWallet)} onClaim={claimPosition} onRequest={requestResolution} stats={stats} positionRows={visiblePositionRows} positionCoverage={positionCoverage} />} />
           <Route path="/activity" element={<ActivityPage address={address} lastAction={lastAction} authEnabled={privyEnabled && ready} networkGuidance={networkGuidance} checkingNetwork={checkingNetwork} onCheckNetwork={checkFreighterNetwork} onConnect={() => runAction(connectWallet)} />} />
