@@ -8,7 +8,7 @@ The resolution worker writes each settlement's evidence to `service/evidence/<sh
 
 - The command is read-only toward the evidence root. It reads one file and writes one file to the output directory.
 - It does not publish, upload or host anything. Operators decide which evidence is approved for sharing and how it reaches the recipient.
-- It only exports files in the worker's v1 evidence format (`service/runner.mjs`).
+- It only exports files in the worker's v1 or v2 evidence format (`service/runner.mjs`). v2 evidence additionally commits to `network` and the canonical `rulesDigest` alongside market identity (`contractId`, `marketId`).
 
 ## Usage
 
@@ -39,7 +39,7 @@ The same logic is available to Node code as `exportEvidence({root, digest, out})
 3. `<root>/<digest>.json` must be a regular file that resolves inside the root. Symlinks and junctions in its place are rejected.
 4. The file must be between 1 byte and 1 MiB, the same limit the in-browser verifier uses.
 5. The bytes are read from a single file handle and hashed with SHA-256. They must equal the requested digest.
-6. The bytes are parsed only to validate the v1 shape. Top-level keys must be exactly `version`, `contractId`, `marketId`, `question`, `closesAt`, `observations` and `decision`, so no unrelated top-level fields are exported. The parsed value is never re-serialized.
+6. The bytes are parsed only to validate the v1 or v2 shape. Top-level keys must be exactly `version`, `contractId`, `marketId`, `question`, `closesAt`, `observations` and `decision` for v1, or those plus `network` and `rulesDigest` (non-zero 64-character lowercase hex) for v2, so no unrelated top-level fields are exported. The parsed value is never re-serialized.
 7. The bytes are written to a temporary file in the output directory, flushed and hard-linked to `<digest>.json`. The link fails if the name already exists. The result is re-read and re-hashed, and any temporary or partial file is removed on failure.
 
 ## Error codes
@@ -59,6 +59,7 @@ The same logic is available to Node code as `exportEvidence({root, digest, out})
 | `DIGEST_MISMATCH` | the stored bytes do not hash to the digest; both hashes are shown |
 | `MALFORMED_JSON` | the file is not valid UTF-8 JSON |
 | `NOT_V1_EVIDENCE` | the JSON is not v1 evidence; the message names the failing field |
+| `NOT_V2_EVIDENCE` | the JSON is not v2 evidence; the message names the failing field |
 | `OUT_NOT_FOUND` / `OUT_NOT_DIRECTORY` | the output directory does not exist or is not a directory |
 | `OUT_INSIDE_ROOT` | the output directory is the evidence root or inside it |
 | `OUTPUT_EXISTS` | `<out>/<digest>.json` already exists |
@@ -77,7 +78,9 @@ certutil -hashfile <digest>.json SHA256          # Windows
 Get-FileHash <digest>.json -Algorithm SHA256     # Windows PowerShell (prints uppercase hex)
 ```
 
-Do not open and re-save the file in an editor first. Any change to whitespace, key order or line endings changes the hash. Once the in-browser verifier (issue #14) is available, it performs the same comparison and also checks that the file's contract ID, market ID, question and close time match the selected market.
+Do not open and re-save the file in an editor first. Any change to whitespace, key order or line endings changes the hash. The in-browser verifier on the market page performs the same comparison and also checks that the file's contract ID, market ID, question and close time match the selected market.
+
+Point recipients to [EVIDENCE_USER_GUIDE.md](EVIDENCE_USER_GUIDE.md) for the full steps, including how to find the digest and what a missing or mismatched result means.
 
 Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.
 

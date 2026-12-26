@@ -3,7 +3,9 @@ import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 import {useAccessibleDialog} from '../lib/useAccessibleDialog.mjs';
 import SessionOnboardingHelp from './SessionOnboardingHelp.jsx';
 import TimestampContext from './TimestampContext.jsx';
+import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 import AiSuggestionDiff from './AiSuggestionDiff.jsx';
+import NetworkGuidanceBanner from './NetworkGuidanceBanner.jsx';
 import {applySelectedAiSuggestions} from '../lib/ai-suggestion-diff.mjs';
 import {
   aiAssistSourceForm,
@@ -11,6 +13,7 @@ import {
   createDraft,
   describeAiAssistError,
   ensureActivitySession,
+  SESSION_EXPIRED_MESSAGE,
   getDraft,
   isAiAssistResultStale,
   listDrafts,
@@ -27,6 +30,7 @@ import {fetchRulesDigest} from '../lib/draft-workflow.mjs';
 import {BOUNDARY_EXAMPLES, EQUALITY_EXAMPLES, validateEqualityRule} from '../lib/rule-boundaries.mjs';
 import {
   buildDraftPayload,
+  classifyDraftSaveError,
   defaultCloseInput,
   draftFieldErrors,
   formFromDraftRevision,
@@ -226,7 +230,7 @@ export default function CreateMarketModal({
   const {fixtureMode, catalog} = config;
 
   const initialForm = formFromDraftRevision(config.initialDraft || {});
-  const [kind, setKind] = useState('event');
+  const [kind, setKind] = useState(() => initialForm.kind || initialForm.metadata?.kind || 'event');
   const [error, setError] = useState('');
   const [category, setCategory] = useState(() => config.initialDraft?.category || 'Crypto');
   const [uploadFailed, setUploadFailed] = useState(false);
@@ -244,6 +248,7 @@ export default function CreateMarketModal({
   const [selectedDraftId, setSelectedDraftId] = useState(readLastDraftId);
   const [draftsNotice, setDraftsNotice] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
+  const [draftSaved, setDraftSaved] = useState(false);
   const [selectedCollateral, setSelectedCollateral] = useState(() => config.initialCollateral);
   const [savedRevision, setSavedRevision] = useState(() => config.initialDraft || null);
   const [rulesDigest, setRulesDigest] = useState(null);
@@ -272,6 +277,12 @@ export default function CreateMarketModal({
   const aiRequestRef = useRef(null);
   const activeWallet = useRef(address);
   const operation = useRef(0);
+  const identityVersion = useRef(0);
+  const draftAction = useRef(null);
+  const recoveryPending = useRef(false);
+  const sessionRequired = useRef(false);
+  const [sessionNotice, setSessionNotice] = useState('');
+  const [sessionBusy, setSessionBusy] = useState(false);
   const draftKey = config.initialDraft
     ? `${config.initialDraft.id ?? config.initialDraft.draftId}:${config.initialDraft.revisionId}:${config.initialDraft.contentHash || ''}`
     : 'new';
@@ -289,38 +300,51 @@ export default function CreateMarketModal({
     operation.current++;
     cancelAiRequest();
     const initialCollateral = config.initialDraft?.collateral ?? config.initialCollateral;
-    setQuestion(config.initialDraft?.question || '');
-    setCategory(config.initialDraft?.category || 'Crypto');
+    const restored = formFromDraftRevision(config.initialDraft || {});
+    setQuestion(restored.question);
+    setCategory(restored.category || 'Crypto');
+    setKind(restored.kind || restored.metadata?.kind || 'event');
+    setCloses(restored.tradingClose || defaultCloseInput());
+    setDraftForm({...restored, tradingClose: restored.tradingClose || defaultCloseInput()});
     setSelectedCollateral(initialCollateral);
     setSavedRevision(config.initialDraft || null);
-    await fetchRulesDigestFromBackend();
+    setRulesDigest(null);
+    setRulesDigestError('');
     setSavedDraft(config.initialDraft ? {
       ...config.initialDraft,
       draftId: config.initialDraft.id ?? config.initialDraft.draftId,
       status: config.initialDraft.status || 'draft',
       form: aiAssistSourceForm({
-        question: config.initialDraft.question,
-        category: config.initialDraft.category,
+        question: restored.question,
+        category: restored.category || 'Crypto',
         collateral: initialCollateral,
       }),
     } : null);
+    fetchRulesDigestFromBackend(config.initialDraft?.id ?? config.initialDraft?.draftId);
     setAiLoading(false);
     setAiSuggestions(null);
     setAiError(null);
+    setFieldErrors({});
+    setDraftSaved(false);
     setError('');
     setRevisionConflict(null);
   }, [draftKey]);
 
-  useEffect(() => () => cancelAiRequest(), []);
+  useEffect(() => () => {operation.current++; identityVersion.current++; cancelAiRequest();}, []);
 
   useLayoutEffect(() => {
     if (activeWallet.current === address) return;
     activeWallet.current = address;
+    identityVersion.current++;
     operation.current++;
     cancelAiRequest();
     setAiLoading(false);
     setSavedDraft(null);
     setSavedRevision(null);
+    setDrafts([]);
+    setSelectedDraftId('');
+    sessionRequired.current = true;
+    setSessionNotice('Wallet changed. Sign in for this wallet before saving. Your form inputs are preserved.');
     setAiSuggestions(null);
     setAiError(null);
     setRevisionConflict(null);
@@ -332,18 +356,60 @@ export default function CreateMarketModal({
       operation.current++;
       cancelAiRequest();
       setAiLoading(false);
-      setSavedDraft(null);
-      setSavedRevision(null);
+      // Expiry is not a new draft: retain its ID and expected revision.
+      if (event.detail?.reason === 'logout') {
+        identityVersion.current++;
+        setSavedDraft(null);
+        setSavedRevision(null);
+      }
+      setDrafts([]);
+      sessionRequired.current = true;
+      setSessionNotice(event.detail?.reason === 'logout'
+        ? 'Backend session signed out. Sign in before saving. Your form inputs are preserved.'
+        : SESSION_EXPIRED_MESSAGE);
       setAiSuggestions(null);
       setAiError(null);
       setRevisionConflict(null);
-      setError(event.detail?.reason === 'logout'
-        ? 'Backend session signed out. Your form inputs are preserved.'
-        : 'Backend session ended. Your form inputs are preserved; check or sign in again before continuing.');
+      setError('');
     };
     window.addEventListener('revmarket:activity-session-invalidated', clearDraftSession);
     return () => window.removeEventListener('revmarket:activity-session-invalidated', clearDraftSession);
   }, []);
+
+  async function recoverSession() {
+    if (recoveryPending.current || draftAction.current || !address || writesBlocked) return;
+    recoveryPending.current = true;
+    setSessionBusy(true);
+    const generation = ++operation.current;
+    const current = () => operation.current === generation && activeWallet.current === address && isWalletCurrent();
+    try {
+      await ensureActivitySession(address, {isCurrent: current});
+      if (!current()) return;
+      sessionRequired.current = false;
+      setSessionNotice('Backend session restored. Review your inputs, then choose Save or Submit. No previous request was retried.');
+      setError('');
+    } catch (err) {
+      if (current()) setSessionNotice(`Sign-in was not completed: ${err.message}. Your inputs are still here.`);
+    } finally {
+      recoveryPending.current = false;
+      setSessionBusy(false);
+    }
+  }
+
+  async function runDraftAction(action) {
+    if (draftAction.current || recoveryPending.current || sessionRequired.current || writesBlocked) return null;
+    const token = {};
+    draftAction.current = token;
+    const generation = ++operation.current;
+    const current = () => operation.current === generation && activeWallet.current === address && isWalletCurrent();
+    setDraftBusy(true);
+    try {
+      return await action(current);
+    } finally {
+      if (draftAction.current === token) draftAction.current = null;
+      setDraftBusy(false);
+    }
+  }
 
   const aiSuggestionsStale = aiSuggestions && isAiAssistResultStale(
     aiSuggestions,
@@ -380,6 +446,7 @@ export default function CreateMarketModal({
     origin: 'manual',
   };
   const draftAvailability = getDraftActionAvailability(savedDraft?.status);
+  const draftIsEditable = draftAvailability.canSave;
   const {payload: draftPayload} = buildDraftPayload(draftValues, {
     collateral: selectedCollateral,
   });
@@ -394,8 +461,10 @@ export default function CreateMarketModal({
 
   // Build the draft body from the current form state.
   function buildDraftData() {
-    const tradingCloseMs = closes ? new Date(closes).getTime() : 0;
-    const tradingClose = tradingCloseMs > 0 ? Math.floor(tradingCloseMs / 1000) : Math.floor(Date.now() / 1000) + 86400 * 7;
+    const parsedClose = parseUtcInput(closes);
+    const tradingClose = parsedClose !== null
+      ? parsedClose
+      : Math.floor(Date.now() / 1000) + 86400 * 7;
     const sourceList = String(draftForm.sources || '')
       .split('\n')
       .map(s => s.trim())
@@ -410,6 +479,8 @@ export default function CreateMarketModal({
       question: question.trim(),
       category,
       tradingClose,
+      observationTime: parseUtcInput(draftForm.observationTime),
+      resolutionDeadline: parseUtcInput(draftForm.resolutionDeadline),
       yesRule: String(draftForm.yesRule || '').trim(),
       noRule: String(draftForm.noRule || '').trim(),
       equalityRule: String(draftForm.equalityRule || '').trim(),
@@ -421,200 +492,33 @@ export default function CreateMarketModal({
     };
   }
 
+  function savedRevisionSnapshot(next, pinnedCollateral, draftData) {
+    return {
+      ...(savedRevision || {}),
+      ...draftValues,
+      id: next.draftId,
+      revisionId: next.revisionId,
+      revisionNumber: next.revisionNumber,
+      contentHash: next.contentHash,
+      status: next.status || 'draft',
+      collateral: pinnedCollateral,
+      tradingClose: draftData.tradingClose,
+      observationTime: draftData.observationTime,
+      resolutionDeadline: draftData.resolutionDeadline,
+    };
+  }
+
   // ---- Manual save (no AI) ----
-  async function handleSaveDraft() {
-    if (!question.trim()) {
-      setError('Enter a question before saving.');
-      return;
-    }
-    setError('');
-    setDraftSaved(false);
-    setSavingDraft(true);
-    try {
-      let pinnedCollateral;
-      try {
-        pinnedCollateral = pinCollateralForDraft(selectedCollateral, {
-          fixtureMode,
-          allowlist: collateralAllowlist,
-          catalog,
-        });
-      } catch (collateralErr) {
-        setError(collateralErr.message);
-        return;
-      }
-      const draftData = {...buildDraftData(), collateral: pinnedCollateral};
-      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
-
-      let next;
-      if (!savedDraft) {
-        const draft = await createDraft({...draftData, origin: 'manual'}, collateralOptions);
-        next = {draftId: draft.id, revisionId: draft.revisionId, revisionNumber: 1, contentHash: draft.contentHash};
-      } else {
-        const saved = await updateDraft(savedDraft.draftId, draftData, {
-          ...collateralOptions,
-          expectedRevisionId: savedDraft.revisionId,
-        });
-        next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
-      }
-      setSavedDraft(next);
-      setRevisionConflict(null);
-      setSavedRevision({
-        id: next.draftId,
-        revisionId: next.revisionId,
-        revisionNumber: next.revisionNumber,
-        contentHash: next.contentHash,
-        question: question.trim(),
-        category,
-        collateral: pinnedCollateral,
-        yesRule: yesRule.trim(),
-        noRule: noRule.trim(),
-        equalityRule: equalityRule.trim(),
-        fallbackRule: fallbackRule.trim(),
-        unavailableDataRule: unavailableDataRule.trim(),
-        tradingClose: draftData.tradingClose,
-      });
-      setDraftSaved(true);
-    } catch (err) {
-      if (err.status === 409 && err.body?.code === 'revision_conflict') {
-        setRevisionConflict({
-          currentRevisionId: err.body.currentRevisionId,
-          currentRevisionNumber: err.body.currentRevisionNumber,
-        });
-      } else {
-        setError(err.message || 'Draft save failed.');
-      }
-    } finally {
-      setSavingDraft(false);
-    }
-  }
-
-  // After a 409 conflict: save the user's current text as a new revision on top of the server's latest.
   async function handleSaveOverConflict() {
-    if (!revisionConflict) return;
-    setError('');
-    setDraftSaved(false);
-    setSavingDraft(true);
-    try {
-      let pinnedCollateral;
-      try {
-        pinnedCollateral = pinCollateralForDraft(selectedCollateral, {
-          fixtureMode,
-          allowlist: collateralAllowlist,
-          catalog,
-        });
-      } catch (collateralErr) {
-        setError(collateralErr.message);
-        return;
-      }
-      const draftData = {...buildDraftData(), collateral: pinnedCollateral};
-      const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
-      const saved = await updateDraft(savedDraft.draftId, draftData, {
-        ...collateralOptions,
-        expectedRevisionId: revisionConflict.currentRevisionId,
-      });
-      const next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
-      setSavedDraft(next);
-      setRevisionConflict(null);
-      setSavedRevision({
-        id: next.draftId,
-        revisionId: next.revisionId,
-        revisionNumber: next.revisionNumber,
-        contentHash: next.contentHash,
-        question: question.trim(),
-        category,
-        collateral: pinnedCollateral,
-      });
-      setDraftSaved(true);
-    } catch (err) {
-      setError(err.message || 'Could not save over conflict.');
-    } finally {
-      setSavingDraft(false);
-    }
+    if (revisionConflict) await persistDraft(revisionConflict.currentRevisionId);
   }
 
-  // After a 409 conflict: discard local edits and reload the server's latest revision.
   async function handleReloadFromServer() {
-    if (!revisionConflict || !savedDraft) return;
-    setError('');
-    setSavingDraft(true);
-    try {
-      const {getDraft} = await import('../lib/backend.mjs');
-      const full = await getDraft(savedDraft.draftId);
-      const rev = full.revisions?.[0];
-      if (!rev) { setError('Could not reload draft.'); return; }
-      // Rehydrate all form fields from the server revision
-      setQuestion(rev.question || '');
-      setCategory(rev.category || 'General');
-      setKind(rev.metadata?.kind || (typeof rev.metadataJson === 'string' ? (JSON.parse(rev.metadataJson)?.kind || 'event') : 'event'));
-      setClosesAt(epochToDatetimeLocal(rev.tradingClose));
-      setYesRule(rev.yesRule || '');
-      setNoRule(rev.noRule || '');
-      setEqualityRule(rev.equalityRule || '');
-      const srcList = (() => {
-        const raw = rev.sourcesJson || rev.sources;
-        if (Array.isArray(raw)) return raw;
-        if (typeof raw === 'string') { try { return JSON.parse(raw); } catch { return []; } }
-        return [];
-      })();
-      setSources(srcList.join('\n'));
-      setFallbackRule(rev.fallbackRule || '');
-      setUnavailableDataRule(rev.unavailableDataRule || '');
-      if (rev.collateral) setSelectedCollateral(rev.collateral);
-      const next = {draftId: savedDraft.draftId, revisionId: rev.id, revisionNumber: rev.revisionNumber, contentHash: rev.contentHash};
-      setSavedDraft(next);
-      setSavedRevision({...rev, id: savedDraft.draftId, revisionId: rev.id});
-      setRevisionConflict(null);
-    } catch (err) {
-      setError(err.message || 'Could not reload draft from server.');
-    } finally {
-      setSavingDraft(false);
-    }
-  }
-
-  // Open a draft from MyDraftsPanel, rehydrating all fields
-  function handleSelectDraft({draft, revision, reviews}) {
-    setShowMyDrafts(false);
-    if (!revision) return;
-    setQuestion(revision.question || '');
-    setCategory(revision.category || 'General');
-    // Restore kind from metadata_json
-    const meta = (() => {
-      if (revision.metadataJson) {
-        try { return JSON.parse(revision.metadataJson); } catch { return {}; }
-      }
-      return revision.metadata || {};
-    })();
-    setKind(meta.kind || 'event');
-    setClosesAt(epochToDatetimeLocal(revision.tradingClose));
-    setYesRule(revision.yesRule || '');
-    setNoRule(revision.noRule || '');
-    setEqualityRule(revision.equalityRule || '');
-    const srcList = (() => {
-      const raw = revision.sourcesJson || revision.sources;
-      if (Array.isArray(raw)) return raw;
-      if (typeof raw === 'string') { try { return JSON.parse(raw); } catch { return []; } }
-      return [];
-    })();
-    setSources(srcList.join('\n'));
-    setFallbackRule(revision.fallbackRule || '');
-    setUnavailableDataRule(revision.unavailableDataRule || '');
-    if (revision.collateral) setSelectedCollateral(revision.collateral);
-    const next = {draftId: draft.id, revisionId: revision.id, revisionNumber: revision.revisionNumber, contentHash: revision.contentHash};
-    setSavedDraft(next);
-    setSavedRevision({...revision, id: draft.id, revisionId: revision.id});
-    setRevisionConflict(null);
-    setAiSuggestions(null);
-    setDraftSaved(false);
-    setError('');
-    // If draft is not in an editable state, mark read-only
-    if (!['draft', 'changes_requested'].includes(draft.status)) {
-      setReadOnlyStatus(draft.status);
-    } else {
-      setReadOnlyStatus(null);
-    }
+    if (savedDraft) await openSavedDraft(savedDraft.draftId);
   }
 
   async function handleAiAssist(overwriteRevisionId) {
+    if (draftAction.current || recoveryPending.current || sessionRequired.current || writesBlocked) return;
     if (!address) {
       setError('Connect a Freighter wallet before using AI assistance.');
       return;
@@ -638,12 +542,15 @@ export default function CreateMarketModal({
       return;
     }
     const request = {controller: new AbortController()};
+    draftAction.current = request;
+    setDraftBusy(true);
     aiRequestRef.current = request;
     setAiLoading(true);
     const generation = ++operation.current;
     const isCurrentAction = () => generation === operation.current && isWalletCurrent();
+    const identity = identityVersion.current;
     try {
-      const session = await ensureActivitySession(address, {isCurrent: isCurrentAction});
+      const session = await ensureActivitySession(address, {isCurrent: isCurrentAction, allowSignIn: false});
       if (session.established) {
         if (isCurrentAction()) setError('Backend wallet session established. Review your draft, then select “Improve with AI” again to continue.');
         return;
@@ -669,18 +576,16 @@ export default function CreateMarketModal({
         };
         if (!savedDraft && overwriteRevisionId === undefined) {
           const draft = await createDraft({...draftData, origin: 'manual'}, collateralOptions);
-          if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
           next = {draftId: draft.id, revisionId: draft.revisionId, revisionNumber: 1, contentHash: draft.contentHash};
         } else {
           const saved = await updateDraft(plan.draftId ?? savedDraft.draftId, draftData, {
             ...collateralOptions,
             expectedRevisionId: plan.expectedRevisionId,
           });
-          if (!isCurrentAction()) throw new Error('Wallet selection changed. Your draft was kept; reconnect and try again.');
           next = {draftId: savedDraft.draftId, revisionId: saved.revisionId, revisionNumber: saved.revisionNumber, contentHash: saved.contentHash};
         }
       }
-      if (aiRequestRef.current !== request || request.controller.signal.aborted || !isCurrentAction()) return;
+      if (identity !== identityVersion.current || !isWalletCurrent()) return;
       rememberDraftId(next.draftId);
       setSelectedDraftId(String(next.draftId));
       setSavedDraft({...next, status: next.status || 'draft', form: sourceForm});
@@ -696,6 +601,7 @@ export default function CreateMarketModal({
         category: kind,
         collateral: pinnedCollateral,
       });
+      if (aiRequestRef.current !== request || request.controller.signal.aborted || !isCurrentAction()) return;
       const res = await requestAiAssist(next.draftId, next.revisionId, {signal: request.controller.signal});
       if (aiRequestRef.current !== request || request.controller.signal.aborted || !isCurrentAction()) return;
       setAiSuggestions({
@@ -715,6 +621,8 @@ export default function CreateMarketModal({
         else setError(err.message || 'AI assistance request failed');
       }
     } finally {
+      if (draftAction.current === request) draftAction.current = null;
+      setDraftBusy(false);
       if (aiRequestRef.current === request) {
         aiRequestRef.current = null;
         setAiLoading(false);
@@ -724,28 +632,30 @@ export default function CreateMarketModal({
 
   async function handleAcceptAiSuggestions(selectedFields) {
     if (!aiSuggestions) return;
-    setAiApplyError('');
-    setAiApplyBusy(true);
-    try {
-      const applied = applySelectedAiSuggestions({
-        savedRevision,
-        aiResult: aiSuggestions,
-        selectedFields,
-        savedDraft,
-        currentForm: {
-          question,
-          category: kind,
-          collateral: selectedCollateral,
-          yesRule: draftForm.yesRule,
-          noRule: draftForm.noRule,
-          sources: draftForm.sources,
-        },
+    return runDraftAction(async current => {
+      setAiApplyError('');
+      setAiApplyBusy(true);
+      try {
+        const applied = applySelectedAiSuggestions({
+          savedRevision,
+          aiResult: aiSuggestions,
+          selectedFields,
+          savedDraft,
+          currentForm: {
+            question,
+            category: kind,
+            collateral: selectedCollateral,
+            yesRule: draftForm.yesRule,
+            noRule: draftForm.noRule,
+            sources: draftForm.sources,
+          },
       });
       const collateralOptions = {fixtureMode, allowlist: collateralAllowlist, catalog};
       const updated = await updateDraft(applied.draftId, applied.payload, {
         ...collateralOptions,
         expectedRevisionId: applied.expectedRevisionId,
       });
+      if (!current()) return;
       const nextForm = aiAssistSourceForm({
         question: applied.payload.question,
         category: applied.payload.category,
@@ -785,6 +695,7 @@ export default function CreateMarketModal({
       setAiSuggestions(null);
       setAiApplyError('');
     } catch (err) {
+      if (!current()) return;
       if (err.status === 409 && err.body?.code === 'revision_conflict') {
         setRevisionConflict({
           currentRevisionId: err.body.currentRevisionId,
@@ -799,6 +710,7 @@ export default function CreateMarketModal({
     } finally {
       setAiApplyBusy(false);
     }
+    });
   }
 
   function handleRejectAiSuggestions() {
@@ -809,15 +721,19 @@ export default function CreateMarketModal({
   function updateDraftField(name, value) {
     setDraftForm(previous => ({...previous, [name]: value}));
     setFieldErrors(previous => ({...previous, [name]: undefined}));
+    setDraftSaved(false);
   }
 
   async function loadDrafts() {
+    const generation = operation.current;
     try {
       const rows = await listDrafts();
+      if (generation !== operation.current) return [];
       setDrafts(rows);
       setDraftsNotice(rows.length ? '' : 'No saved proposals yet. Save a draft to revisit it here.');
       return rows;
     } catch (err) {
+      if (generation !== operation.current) return [];
       setDrafts(err.status === 401 ? [] : drafts);
       setDraftsNotice(err.status === 401
         ? 'Sign in to the activity profile from the sidebar to load saved proposals.'
@@ -840,48 +756,49 @@ export default function CreateMarketModal({
 
   async function openSavedDraft(draftId) {
     if (!draftId) return;
-    operation.current++;
-    cancelAiRequest();
-    setAiLoading(false);
-    setAiSuggestions(null);
-    setAiError(null);
-    setDraftBusy(true);
-    setError('');
-    rememberDraftId(draftId);
-    try {
-      const result = await getDraft(draftId);
-      const revision = result?.revisions?.[0];
-      if (!revision || !result?.draft) throw new Error('The saved proposal has no readable revision.');
-      const restored = formFromDraftRevision(revision);
-      setQuestion(restored.question);
-      setCategory(restored.category || 'Crypto');
-      setKind(restored.kind || restored.metadata?.kind || kind);
-      setCloses(restored.tradingClose || defaultCloseInput());
-      setDraftForm(restored);
-      setSelectedCollateral(revision.collateral || selectedCollateral);
-      setSavedRevision({...revision, metadata: restored.metadata || revision.metadata});
-      setSavedDraft({
-        draftId: result.draft.id,
-        revisionId: revision.id,
-        revisionNumber: revision.revisionNumber,
-        contentHash: revision.contentHash,
-        status: result.draft.status,
-        form: aiAssistSourceForm({
-          question: restored.question,
-          category: restored.category || 'Crypto',
-          collateral: revision.collateral || selectedCollateral,
-        }),
-      });
-      setFieldErrors({});
-      setRevisionConflict(null);
-    } catch (err) {
-      setError(err.message || 'The saved proposal could not be opened.');
-    } finally {
-      setDraftBusy(false);
-    }
+    return runDraftAction(async current => {
+      cancelAiRequest();
+      setAiLoading(false);
+      setAiSuggestions(null);
+      setAiError(null);
+      setDraftBusy(true);
+      setError('');
+      rememberDraftId(draftId);
+      try {
+        const result = await getDraft(draftId);
+        if (!current()) return;
+        const revision = result?.revisions?.[0];
+        if (!revision || !result?.draft) throw new Error('The saved proposal has no readable revision.');
+        const restored = formFromDraftRevision(revision);
+        setQuestion(restored.question);
+        setCategory(restored.category || 'Crypto');
+        setKind(restored.kind || restored.metadata?.kind || kind);
+        setCloses(restored.tradingClose || defaultCloseInput());
+        setDraftForm(restored);
+        setSelectedCollateral(revision.collateral || selectedCollateral);
+        setSavedRevision({...revision, metadata: restored.metadata || revision.metadata});
+        setSavedDraft({
+          draftId: result.draft.id,
+          revisionId: revision.id,
+          revisionNumber: revision.revisionNumber,
+          contentHash: revision.contentHash,
+          status: result.draft.status,
+          form: aiAssistSourceForm({
+            question: restored.question,
+            category: restored.category || 'Crypto',
+            collateral: revision.collateral || selectedCollateral,
+          }),
+        });
+        setFieldErrors({});
+        setRevisionConflict(null);
+      } catch (err) {
+        if (!current()) return;
+        setError(err.message || 'The saved proposal could not be opened.');
+      }
+    });
   }
 
-  async function persistDraft() {
+  async function persistDraft(expectedRevisionOverride) {
     const localErrors = validateDraftSave(draftValues);
     if (!question.trim()) localErrors.question = 'Question is required before saving.';
     if (Object.keys(localErrors).some(key => localErrors[key])) {
@@ -908,57 +825,61 @@ export default function CreateMarketModal({
           status: 'draft',
           form: sourceForm,
         };
+        // Record the created draft immediately so a retry updates this draft
+        // instead of creating a duplicate when a later step fails.
+        setSavedDraft(next);
+        rememberDraftId(next.draftId);
+        setSelectedDraftId(String(next.draftId));
       } else {
         const updated = await updateDraft(savedDraft.draftId, payload, {
           ...collateralOptions,
-          expectedRevisionId: savedDraft.revisionId,
+          expectedRevisionId: Number.isSafeInteger(expectedRevisionOverride) ? expectedRevisionOverride : savedDraft.revisionId,
         });
         next = {
           ...savedDraft,
           revisionId: updated.revisionId,
           revisionNumber: updated.revisionNumber,
           contentHash: updated.contentHash,
-          status: updated.status || 'draft',
+          status: updated.status || savedDraft.status || 'draft',
           form: sourceForm,
         };
       }
-      const fresh = await getDraft(next.draftId).catch(() => null);
-      if (fresh?.draft?.status) next.status = fresh.draft.status;
+      if (identity !== identityVersion.current || !isWalletCurrent()) return null;
+      // Keep a confirmed save before any follow-up read can expire the session.
       rememberDraftId(next.draftId);
       setSelectedDraftId(String(next.draftId));
       setSavedDraft(next);
       setRevisionConflict(null);
       setSavedRevision({...next, question: question.trim(), category, collateral: selectedCollateral});
+      if (!current()) return null;
       await loadDrafts();
-      return next;
+      return current() ? next : null;
     } catch (err) {
+      if (!current()) return null;
       if (err.status === 409 && err.body?.code === 'revision_conflict') {
         setRevisionConflict({
           currentRevisionId: err.body.currentRevisionId,
           currentRevisionNumber: err.body.currentRevisionNumber,
         });
       }
-      setFieldErrors(draftFieldErrors(err));
-      setError(err.message || 'The proposal could not be saved.');
       return null;
-    } finally {
-      setDraftBusy(false);
     }
   }
 
-  async function fetchRulesDigestFromBackend() {
-    if (!savedDraft) return;
-    setRulesDigestLoading(true);
+  useEffect(() => {
+    let active = true;
+    const generation = operation.current;
+    setRulesDigest(null);
     setRulesDigestError('');
-    try {
-      const data = await fetchRulesDigest(savedDraft.draftId);
-      setRulesDigest(data.rulesDigest);
-      setRulesDigestLoading(false);
-    } catch (err) {
-      setRulesDigestError(err.message || 'Failed to fetch rules digest');
-      setRulesDigestLoading(false);
-    }
-  }
+    if (!savedDraft?.draftId || sessionRequired.current) { setRulesDigestLoading(false); return; }
+    setRulesDigestLoading(true);
+    fetchRulesDigest(savedDraft.draftId).then(data => {
+      if (active && generation === operation.current) setRulesDigest(data.rulesDigest);
+    }).catch(err => {
+      if (active && generation === operation.current) setRulesDigestError(err.message || 'Failed to fetch rules digest');
+    }).finally(() => { if (active) setRulesDigestLoading(false); });
+    return () => {active = false;};
+  }, [savedDraft?.draftId, savedDraft?.revisionId, address, sessionNotice]);
 
   async function submitForReview() {
     const equalityError = validateEqualityRule(draftForm.equalityRule);
@@ -977,46 +898,53 @@ export default function CreateMarketModal({
       setError('Fix the highlighted UTC timing rules before submitting for review.');
       return;
     }
-    const next = await persistDraft();
-    if (!next) return;
-    setDraftBusy(true);
-    try {
-      await submitDraft(next.draftId);
-      const fresh = await getDraft(next.draftId);
-      setSavedDraft(previous => ({...previous, status: fresh.draft.status}));
-      if (fresh.revisions?.[0]) setSavedRevision(fresh.revisions[0]);
-      setError('');
-      setFieldErrors({});
-      await loadDrafts();
-    } catch (err) {
-      setFieldErrors(draftFieldErrors(err));
-      setError(err.message || 'The proposal could not be submitted for review.');
-    } finally {
-      setDraftBusy(false);
-    }
+    return runDraftAction(async current => {
+      const next = await persistDraft(current);
+      if (!next) return;
+      setDraftBusy(true);
+      try {
+        await submitDraft(next.draftId);
+        if (!current()) return;
+        const fresh = await getDraft(next.draftId);
+        if (!current()) return;
+        setSavedDraft(previous => ({...previous, status: fresh.draft.status}));
+        if (fresh.revisions?.[0]) setSavedRevision(fresh.revisions[0]);
+        setError('');
+        setFieldErrors({});
+        await loadDrafts();
+      } catch (err) {
+        if (!current()) return;
+        setFieldErrors(draftFieldErrors(err));
+        setError(err.message || 'The proposal could not be submitted for review.');
+      }
+    });
   }
 
   async function withdrawProposal() {
     if (!savedDraft) return;
-    setDraftBusy(true);
-    setError('');
-    try {
-      await withdrawDraft(savedDraft.draftId);
-      const fresh = await getDraft(savedDraft.draftId);
-      setSavedDraft(previous => ({...previous, status: fresh.draft.status}));
-      setSavedRevision(fresh.revisions?.[0] || savedRevision);
-      await loadDrafts();
-    } catch (err) {
-      setError(err.message || 'The proposal could not be withdrawn.');
-    } finally {
-      setDraftBusy(false);
-    }
+    return runDraftAction(async current => {
+      setDraftBusy(true);
+      setError('');
+      try {
+        await withdrawDraft(savedDraft.draftId);
+        if (!current()) return;
+        const fresh = await getDraft(savedDraft.draftId);
+        if (!current()) return;
+        setSavedDraft(previous => ({...previous, status: fresh.draft.status}));
+        setSavedRevision(fresh.revisions?.[0] || savedRevision);
+        await loadDrafts();
+      } catch (err) {
+        if (!current()) return;
+        setError(err.message || 'The proposal could not be withdrawn.');
+      }
+    });
   }
 
   async function submit(event) {
     event.preventDefault();
     setError('');
     setUploadFailed(false);
+    if (writesBlocked) {setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet.'); return;}
     if (writesBlocked) {
       setError(networkGuidance?.writeBlockedReason || 'Switch Freighter to Stellar Testnet before creating a market.');
       return;
@@ -1045,6 +973,10 @@ export default function CreateMarketModal({
     }
   }
 
+  const nextRevisionNumber = revisionConflict?.currentRevisionNumber != null
+    ? revisionConflict.currentRevisionNumber + 1
+    : 'next';
+
   return <div className="dialog-backdrop" onMouseDown={event => {if (event.target === event.currentTarget) onClose();}}>
     <section ref={dialogRef} tabIndex={-1} className="dialog-panel" role="dialog" aria-modal="true" aria-labelledby="create-market-title" data-ai-state={aiState}>
       <div className="dialog-heading">
@@ -1072,114 +1004,22 @@ export default function CreateMarketModal({
               </option>
             ))}
           </select>
-          <button type="button" className="button button-secondary" disabled={draftBusy || !selectedDraftId} onClick={() => openSavedDraft(selectedDraftId)}>Open</button>
-          <button type="button" className="button button-quiet" disabled={draftBusy} onClick={loadDrafts}>Refresh</button>
+          <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || !selectedDraftId} onClick={() => openSavedDraft(selectedDraftId)}>Open</button>
+          <button type="button" className="button button-quiet" disabled={draftBusy || sessionBusy || sessionRequired.current} onClick={loadDrafts}>Refresh</button>
         </div>
         {draftsNotice && <p className="form-note" role="status" style={{margin: '6px 0 0'}}>{draftsNotice}</p>}
         {savedDraft && <p className="form-note" role="status" style={{margin: '6px 0 0'}}>
           Editing proposal #{savedDraft.draftId} · revision #{savedDraft.revisionNumber} · status <strong>{savedDraft.status}</strong>
+          {draftSaved && <span style={{color: '#28c881', marginLeft: '8px'}}>Saved</span>}
         </p>}
       </section>
+      {sessionNotice && <section className="form-note" aria-label="Backend session recovery" role="status">
+        <p>{sessionNotice}</p>
+        {sessionRequired.current && <button type="button" className="button button-secondary" disabled={sessionBusy || draftBusy || aiLoading || !address} onClick={recoverSession}>
+          {sessionBusy ? 'Signing in…' : 'Sign in again'}
+        </button>}
+      </section>}
       <form ref={formRef} className="dialog-form" onSubmit={submit}>
-        <div className="form-row">
-          <label>Market type
-            <select value={kind} onChange={event => setKind(event.target.value)}>
-              <option value="event">Event</option>
-              <option value="price">Price</option>
-            </select>
-          </label>
-          <label>Category
-            <select name="category" value={category} onChange={event => setCategory(event.target.value)}>
-              <option value="Crypto">Crypto</option>
-              <option value="Sports">Sports</option>
-              <option value="Food & Dining">Food & Dining</option>
-              <option value="Politics">Politics</option>
-              <option value="Tech & Science">Tech & Science</option>
-              <option value="Culture & Entertainment">Culture & Entertainment</option>
-              <option value="General">General</option>
-            </select>
-          </label>
-        </div>
-        <div>
-          <label>
-            <span>
-              Proposal collateral (draft review only)
-              {fixtureMode && <span className="field-optional">Testnet synthetic fixtures enabled</span>}
-            </span>
-            <select
-              name="collateral"
-              aria-label="Collateral asset"
-              value={selectedCollateral}
-              onChange={event => {
-                setSelectedCollateral(event.target.value);
-                setError('');
-              }}
-            >
-              {(!resolvedCollateral.available || resolvedCollateral.legacy) && (
-                <option value={selectedCollateral}>
-                  {resolvedCollateral.optionLabel}
-                </option>
-              )}
-              {catalog.map(entry => (
-                <option key={entry.contractId} value={entry.contractId}>
-                  {entry.optionLabel}
-                </option>
-              ))}
-            </select>
-          </label>
-          {duplicateCodesInCatalog.size > 0 && (
-            <p className="form-note" style={{marginTop: '6px', lineHeight: '18px'}}>
-              Multiple Testnet assets share the code <strong>{[...duplicateCodesInCatalog].join(', ')}</strong>. Verify the exact SEP-11 issuer G-address and derived Stellar Asset Contract C-address below.
-            </p>
-          )}
-        </div>
-        {kind === 'event' && <div>
-          <label>Question
-            <div style={{display: 'flex', gap: '8px', marginTop: '4px'}}>
-              <input name="question" value={question} onChange={e => {setQuestion(e.target.value); setFieldErrors(previous => ({...previous, question: undefined}));}} required maxLength="512" aria-invalid={Boolean(fieldErrors.question)} aria-describedby={fieldErrors.question ? 'question-error' : undefined} placeholder="Use a precise, verifiable yes/no question" style={{flex: 1}} />
-              <button type="button" className="button button-secondary" aria-busy={aiLoading} disabled={aiLoading || busy || writesBlocked || !address || !resolvedCollateral.available} onClick={() => handleAiAssist()} style={{whiteSpace: 'nowrap'}}>
-                {aiLoading ? 'Analyzing…' : 'Improve with AI'}
-              </button>
-            </div>
-            <FieldError name="question" errors={fieldErrors} />
-          </label>
-          {revisionConflict && <div className="form-note" role="alert" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-            <p><PhosphorIcon name="info" size={14} /> This draft was changed in another tab or window (now revision {revisionConflict.currentRevisionNumber}). Your text is still here; nothing was overwritten.</p>
-            <button type="button" className="button button-secondary" disabled={aiLoading || busy || writesBlocked || !address} onClick={() => handleAiAssist(revisionConflict.currentRevisionId)}>Save my version as a new revision</button>
-          </div>}
-          <AiAssistStatus
-            state={aiError?.code || (aiLoading ? 'busy' : null)}
-            message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
-            onRetry={() => handleAiAssist()}
-            retryDisabled={aiLoading || busy}
-          />
-          {aiSuggestions && <div className="form-note" role="status" style={{padding: '8px', background: 'rgba(255,255,255,0.05)', borderRadius: '4px', margin: '8px 0'}}>
-            <p><strong>AI Suggestions · draft revision #{aiSuggestions.sourceRevision.revisionNumber}</strong></p>
-            {aiSuggestionsStale && <p className="form-error">
-              These suggestions were generated for this revision, but the draft or form has changed since. They cannot be applied to the current values.
-            </p>}
-            {aiSuggestions.suggestions.suggestedQuestion && <div>
-              <p>Suggested: {aiSuggestions.suggestions.suggestedQuestion}</p>
-              <button
-                type="button"
-                className="button button-secondary"
-                disabled={aiSuggestionsStale}
-                onClick={() => applySuggestion(aiSuggestions.suggestions.suggestedQuestion)}
-              >
-                Apply suggestion
-              </button>
-            )}
-          </div>
-        )}
-
-        {savedDraft && !readOnlyStatus && (
-          <p className="form-note" style={{fontSize: '12px', margin: '0 0 8px'}}>
-            <PhosphorIcon name="floppy-disk" size={12} /> Draft #{savedDraft.draftId} · revision {savedDraft.revisionNumber}
-            {draftSaved && <span style={{color: '#28c881', marginLeft: '8px'}}>Saved</span>}
-          </p>
-        )}
-
-        <form className="dialog-form" onSubmit={submit}>
           <div className="form-row">
             <label>Market type
               <select value={kind} disabled={!draftIsEditable} onChange={event => { setKind(event.target.value); setDraftSaved(false); }}>
@@ -1250,7 +1090,8 @@ export default function CreateMarketModal({
                 <button
                   type="button"
                   className="button button-secondary"
-                  disabled={aiLoading || busy || !resolvedCollateral.available || !draftIsEditable}
+                  aria-busy={aiLoading}
+                  disabled={aiLoading || busy || writesBlocked || !address || !resolvedCollateral.available || !draftIsEditable}
                   onClick={() => handleAiAssist()}
                   style={{whiteSpace: 'nowrap'}}
                 >
@@ -1267,7 +1108,7 @@ export default function CreateMarketModal({
                   <button
                     type="button"
                     className="button button-secondary"
-                    disabled={savingDraft || busy}
+                    disabled={draftBusy || busy}
                     onClick={handleSaveOverConflict}
                   >
                     Save my version as revision {revisionConflict.currentRevisionNumber + 1}
@@ -1275,7 +1116,7 @@ export default function CreateMarketModal({
                   <button
                     type="button"
                     className="button button-secondary"
-                    disabled={savingDraft || busy}
+                    disabled={draftBusy || busy}
                     onClick={handleReloadFromServer}
                   >
                     Reload server revision {revisionConflict.currentRevisionNumber}
@@ -1283,6 +1124,12 @@ export default function CreateMarketModal({
                 </div>
               </div>
             )}
+            <AiAssistStatus
+              state={aiError?.code || (aiLoading ? 'busy' : null)}
+              message={aiError?.message || 'Analyzing your saved draft. You can keep editing or submit manually.'}
+              onRetry={() => handleAiAssist()}
+              retryDisabled={aiLoading || busy}
+            />
             <AiSuggestionDiff
               aiResult={aiSuggestions}
               savedRevision={savedRevision}
@@ -1301,10 +1148,18 @@ export default function CreateMarketModal({
               onRejectAll={handleRejectAiSuggestions}
             />
           </div>}
-        </div>}
         {kind === 'price' && <div className="form-row"><label>Asset<select name="asset"><option>BTC</option><option>ETH</option><option>XLM</option></select></label><label>Target USD<input name="target" required inputMode="decimal" placeholder="e.g. 85000" /></label></div>}
         <label>Trading close (UTC)
-          <input name="closes" type="datetime-local" required value={closes} onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined}));}} aria-invalid={Boolean(fieldErrors.tradingClose)} aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined} />
+          <input
+            name="closes"
+            type="datetime-local"
+            required
+            value={closes}
+            disabled={!draftIsEditable}
+            onChange={event => {setCloses(event.target.value); setFieldErrors(previous => ({...previous, tradingClose: undefined})); setDraftSaved(false);}}
+            aria-invalid={Boolean(fieldErrors.tradingClose)}
+            aria-describedby={fieldErrors.tradingClose ? 'tradingClose-error' : undefined}
+          />
           <UtcInputContext value={closes} />
           <FieldError name="tradingClose" errors={fieldErrors} />
         </label>
@@ -1351,7 +1206,8 @@ export default function CreateMarketModal({
               <FieldError name="equalityRule" errors={fieldErrors} />
             </label>
             <label>Fallback rule <span className="field-optional">Optional</span>
-              <input name="fallbackRule" value={draftForm.fallbackRule || ''} onChange={event => updateDraftField('fallbackRule', event.target.value)} />
+              <input name="fallbackRule" value={draftForm.fallbackRule || ''} onChange={event => updateDraftField('fallbackRule', event.target.value)} aria-invalid={Boolean(fieldErrors.fallbackRule)} aria-describedby={fieldErrors.fallbackRule ? 'fallbackRule-error' : undefined} />
+              <FieldError name="fallbackRule" errors={fieldErrors} />
             </label>
           </div>
           <div className="form-note" aria-label="Equality and boundary examples" style={{fontSize: '12px', lineHeight: '18px', display: 'grid', gap: '6px'}}>
@@ -1383,6 +1239,8 @@ export default function CreateMarketModal({
           </div>
         </fieldset>
 
+        {rulesDigestLoading && <p className="form-note" role="status">Loading rules digest…</p>}
+        {rulesDigestError && <p className="form-error" role="alert">{rulesDigestError}</p>}
         {rulesDigest && (
           <div className="form-note" aria-label="Canonical rules preview" style={{padding: '12px 14px', border: '1px solid rgba(54, 152, 244, 0.24)', borderRadius: '10px', margin: '12px 0', background: 'rgba(54, 152, 244, 0.03)'}}>
             <p className="form-note" style={{margin: '0 0 8px', fontSize: '12px', color: '#83c8ff'}}>Canonical Rules Digest (SHA-256)</p>
@@ -1390,6 +1248,8 @@ export default function CreateMarketModal({
             <p className="form-note" style={{margin: '4px 0 0', fontSize: '11px', color: '#9aa7b1'}}>This digest is computed from the persisted revision using RFC 8785 canonical JSON. Editing the draft after this preview will invalidate the rules and require a new review before submission.</p>
           </div>
         )}
+        {rulesDigestLoading && <p className="form-note" role="status">Loading canonical rules digest…</p>}
+        {rulesDigestError && <p className="form-error" role="status">{rulesDigestError}</p>}
 
         <DraftReviewSummary
           status={savedDraft?.status}
@@ -1422,14 +1282,14 @@ export default function CreateMarketModal({
         {uploadFailed && <button type="button" className="button button-secondary" disabled={busy || writesBlocked} onClick={() => formRef.current.requestSubmit()}>Retry upload</button>}
         <div className="dialog-actions" style={{display: 'flex', flexWrap: 'wrap', gap: '8px'}}>
           <button type="button" className="button button-secondary" onClick={onClose}>Cancel</button>
-          <button type="button" className="button button-secondary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSave} onClick={persistDraft}>
+          <button type="button" className="button button-secondary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || previewMode || !draftAvailability.canSave} onClick={() => runDraftAction(persistDraft)}>
             {draftBusy ? 'Saving…' : savedDraft ? 'Save revision' : 'Save draft'}
           </button>
-          <button type="button" className="button button-primary" disabled={draftBusy || busy || previewMode || writesBlocked || !draftAvailability.canSubmit} onClick={submitForReview}>
+          <button type="button" className="button button-primary" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || previewMode || !draftAvailability.canSubmit} onClick={submitForReview}>
             {savedDraft?.status === 'changes_requested' ? 'Save & resubmit' : 'Submit for review'}
           </button>
           {draftAvailability.canWithdraw && (
-            <button type="button" className="button button-quiet" disabled={draftBusy || busy || previewMode || writesBlocked} onClick={withdrawProposal}>Withdraw proposal</button>
+            <button type="button" className="button button-quiet" disabled={draftBusy || aiLoading || sessionBusy || sessionRequired.current || writesBlocked || busy || previewMode} onClick={withdrawProposal}>Withdraw proposal</button>
           )}
         </div>
         {!draftAvailability.canSubmit && draftAvailability.reason && <p className="form-note" role="status">{draftAvailability.reason}</p>}

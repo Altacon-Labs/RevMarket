@@ -10,11 +10,32 @@ import {
 import TimestampContext from './TimestampContext.jsx';
 
 const FIELD_LABELS = {
+  network: 'network',
   contractId: 'contract ID',
   marketId: 'market ID',
+  rulesDigest: 'canonical rules digest',
   question: 'question',
   closesAt: 'close time',
 };
+
+const BYTE_INTEGRITY_LABELS = {
+  verified: 'Verified',
+  mismatched: 'Mismatched',
+  unchecked: 'Unchecked',
+  unavailable: 'Unavailable',
+};
+
+function shortDigest(hex) {
+  if (typeof hex !== 'string' || hex.length < 16) return null;
+  return `${hex.slice(0, 8)}…${hex.slice(-8)}`;
+}
+
+function bindingSummary(binding) {
+  const marketPart = binding.marketId != null ? `Market #${binding.marketId}` : 'Market unknown';
+  const digestPart = binding.digest ? `digest ${shortDigest(binding.digest)}` : 'no published digest';
+  const statePart = binding.bound ? 'bound' : 'not verified';
+  return `${marketPart} · ${digestPart} (${statePart})`;
+}
 
 function outcomeText(market, settled, refundable) {
   if (refundable && !settled) return 'Refund path';
@@ -51,6 +72,8 @@ function resultView(result) {
       return {tone: 'bad', text: 'The selected file is not valid UTF-8 JSON.'};
     case 'not-v1':
       return {tone: 'bad', text: `The selected file is not version-1 settlement evidence: ${result.reason}.`};
+    case 'not-v2':
+      return {tone: 'bad', text: `The selected file is not version-2 settlement evidence: ${result.reason}.`};
     case 'too-large':
       return {tone: 'bad', text: `The selected file is larger than the ${MAX_EVIDENCE_BYTES / 1024 / 1024} MiB limit.`};
     case 'empty':
@@ -96,13 +119,13 @@ export default function SettlementEvidence({market, contractId, refundable = fal
   const inputRef = useRef(null);
 
   useEffect(() => {
-    setResult(null);
+    setResult(initialVerificationResult);
     setFileName('');
     setBusy(false);
     setDownloadResult(null);
     setDownloadBusy(false);
     if (inputRef.current) inputRef.current.value = '';
-  }, [market?.id]);
+  }, [market?.id, initialVerificationResult]);
 
   const digest = digestOfMarket(market);
   const v2 = isV2Market(market);
@@ -126,7 +149,7 @@ export default function SettlementEvidence({market, contractId, refundable = fal
     setBusy(true);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      setResult(await verifyEvidenceBytes({bytes, market, contractId}));
+      setResult(await verifyEvidenceBytes({bytes, market, contractId, network, rulesDigest}));
     } catch {
       setResult({status: 'read-error'});
     } finally {
@@ -179,6 +202,35 @@ export default function SettlementEvidence({market, contractId, refundable = fal
           ) : (
             <strong>Not recorded</strong>
           )}
+        </div>
+      </div>
+
+      <div
+        className="evidence-status-card"
+        data-testid="evidence-status"
+        data-evidence-state={evidenceStatus.state}
+        aria-live="polite"
+      >
+        <div className="evidence-status-card__header">
+          <span className="evidence-status-card__title">Evidence verification status (separate from outcome)</span>
+          <strong className={`evidence-status-badge is-${evidenceStatus.state}`}>
+            {evidenceStatus.label}
+          </strong>
+        </div>
+        <p className="settlement-evidence__note">{evidenceStatus.summary}</p>
+        <div className="settlement-evidence__facts">
+          <div>
+            <span>Market / digest binding</span>
+            <strong>{bindingSummary(evidenceStatus.binding)}</strong>
+          </div>
+          <div>
+            <span>Byte integrity</span>
+            <strong>{BYTE_INTEGRITY_LABELS[evidenceStatus.byteIntegrity] || evidenceStatus.byteIntegrity}</strong>
+          </div>
+          <div>
+            <span>Factual correctness</span>
+            <strong>Not verified by digest</strong>
+          </div>
         </div>
       </div>
 
@@ -260,7 +312,7 @@ export default function SettlementEvidence({market, contractId, refundable = fal
       )}
 
       <p className="settlement-evidence__disclaimer">
-        Digest match verifies these bytes against the recorded commitment; it does not verify the outcome or source truthfulness.
+        {FACTUAL_CORRECTNESS_NOTE}
       </p>
 
       <details className="evidence-help" data-testid="evidence-verifier-help">

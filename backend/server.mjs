@@ -51,6 +51,7 @@ const server = createApi({
   aiConfig: config.aiConfig,
   contractId,
   staleAfterSeconds,
+  evidenceRoot: config.evidenceRoot,
   evidenceDir: (process.env.EVIDENCE_DIR || '').trim(),
   ...rateOptions,
 });

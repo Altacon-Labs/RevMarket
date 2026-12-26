@@ -26,6 +26,12 @@ export async function loadActivityProfileState({address, apiClient = api} = {}) 
         }
       } catch (error) {
         if (error?.status !== 401) throw error;
+        // /me may succeed just before /activity expires. Never retain that
+        // stale profile or represent this as a disconnected wallet.
+        const sessionExpired = Boolean(profile);
+        profile = null;
+        items = [];
+        return {status: 'online', profile, items, ...(sessionExpired ? {sessionExpired: true} : {}), message: ''};
       }
     }
     return {status: 'online', profile, items, message: ''};
