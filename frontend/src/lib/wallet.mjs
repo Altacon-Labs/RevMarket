@@ -65,11 +65,25 @@ export async function observeWalletNetwork(deps = {}) {
   }
 }
 
+function isAccessDenied(error) {
+  const detail = String(error?.message || error || '').toLowerCase();
+  return detail.includes('declin') || detail.includes('deni') || detail.includes('reject') || detail.includes('cancel');
+}
+
 export async function connectWithNetwork(deps = {}) {
   const api = resolveWalletApi(deps);
   const result = await api.requestAccess();
-  if (!result || result.error || !result.address) {
-    throw new Error('Freighter connection was declined or the extension is unavailable');
+  if (result?.error) {
+    const detail = String(result.error?.message || result.error || 'extension unavailable');
+    if (isAccessDenied(result.error)) {
+      const err = new Error('Freighter connection was declined or the extension is unavailable: wallet access was denied. You can keep browsing in read-only mode. Check Freighter permissions, then select Connect Freighter to retry.');
+      err.code = 'WALLET_ACCESS_DENIED';
+      throw err;
+    }
+    throw new Error(`Freighter connection was declined or the extension is unavailable: ${detail}`);
+  }
+  if (!result?.address) {
+    throw new Error('Freighter connection was declined or the extension is unavailable: Freighter did not return an account address. Check the extension and retry Connect Freighter.');
   }
   const observed = await observeWalletNetwork(deps);
   return {address: result.address, observed};
