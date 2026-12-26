@@ -3,8 +3,12 @@ import MarketCard from './MarketCard.jsx';
 import SkeletonCard from './SkeletonCard.jsx';
 import PhosphorIcon from '../icons/PhosphorIcon.jsx';
 
-function LiveMarketRow({markets, positions, now, previewMode, loading}) {
-  const liveMarkets = markets.filter(market => market.status === 0 && now < Number(market.closes_at) && now <= Number(market.deadline));
+function LiveMarketRow({markets, positions, now, previewMode, marketDataState = null, loading}) {
+  const isDemo = marketDataState?.isDemo || previewMode;
+  const isUnavailable = Boolean(marketDataState?.isUnavailable);
+  const liveMarkets = isUnavailable
+    ? []
+    : markets.filter(market => market.status === 0 && now < Number(market.closes_at) && now <= Number(market.deadline));
   // Display real live markets; if fewer than 4 exist on-chain, repeat to create a rich marquee
   const sliderMarkets = liveMarkets.length > 0 
     ? (liveMarkets.length >= 4 ? liveMarkets : [...liveMarkets, ...liveMarkets, ...liveMarkets, ...liveMarkets])
@@ -13,11 +17,11 @@ function LiveMarketRow({markets, positions, now, previewMode, loading}) {
   return <section className="live-market-section" aria-labelledby="live-markets-title">
     <div className="live-market-heading">
       <div>
-        <p className="eyebrow">CURRENTLY OPEN</p>
-        <h2 id="live-markets-title">Live markets</h2>
+        <p className="eyebrow">{isDemo ? 'SAMPLE PREVIEW' : isUnavailable ? 'DATA UNAVAILABLE' : 'CURRENTLY OPEN'}</p>
+        <h2 id="live-markets-title">{isDemo ? 'Sample preview markets' : isUnavailable ? 'Live markets unavailable' : 'Live markets'}</h2>
       </div>
       <div className="live-market-controls">
-        <span>{loading ? 'Loading…' : `${liveMarkets.length} active`}</span>
+        <span>{loading ? 'Loading…' : isDemo ? `${liveMarkets.length} sample` : `${liveMarkets.length} active`}</span>
       </div>
     </div>
     {loading ? (
@@ -42,7 +46,11 @@ function LiveMarketRow({markets, positions, now, previewMode, loading}) {
         </div>
       </div>
     ) : (
-      <div className="live-market-empty">No open on-chain markets are available right now.</div>
+      <div className="live-market-empty">
+        {isUnavailable
+          ? 'Live on-chain markets could not be loaded right now.'
+          : 'No open on-chain markets are available right now.'}
+      </div>
     )}
   </section>;
 }
@@ -52,6 +60,7 @@ export default function MarketGrid({
   positions,
   now,
   previewMode,
+  marketDataState = null,
   loading = false,
   showLiveRow = false,
   search = '',
@@ -60,7 +69,7 @@ export default function MarketGrid({
   onFilterChange = null
 }) {
   return <>
-    {showLiveRow && <LiveMarketRow markets={markets} positions={positions} now={now} previewMode={previewMode} loading={loading} />}
+    {showLiveRow && <LiveMarketRow markets={markets} positions={positions} now={now} previewMode={previewMode} marketDataState={marketDataState} loading={loading} />}
 
     <div className="market-search-row" role="search" aria-label="Search prediction markets">
       <div className="market-full-search-box">
@@ -115,6 +124,8 @@ export default function MarketGrid({
       <section className="market-grid" aria-label="All prediction markets">
         {markets.map(market => <MarketCard key={market.id} market={market} position={positions[market.id]} now={now} previewMode={previewMode} />)}
       </section>
+    ) : marketDataState?.isUnavailable ? (
+      <div className="empty-state market-empty" role="alert"><strong>Live market data unavailable</strong><p>{marketDataState.error || 'Could not reach Stellar Testnet to load public markets.'}</p></div>
     ) : (
       <div className="empty-state market-empty"><strong>No markets found</strong><p>There are no on-chain markets matching this view.</p></div>
     )}

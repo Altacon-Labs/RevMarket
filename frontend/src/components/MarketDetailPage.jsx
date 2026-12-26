@@ -54,6 +54,8 @@ export default function MarketDetailPage({
   now,
   previewMode,
   networkGuidance = null,
+  marketDataState = null,
+  writeAccess = null,
   checkingNetwork = false,
   onCheckNetwork,
   onPredict,
@@ -245,7 +247,7 @@ export default function MarketDetailPage({
   const shares = poolShares(yesPool, noPool);
   const yesShare = shares ? shares.yes : null;
   const noShare = shares ? shares.no : null;
-  const canPredict = !previewMode && !closed && market.status === 0 && !position;
+  const canPredict = !previewMode && (!writeAccess || writeAccess.allowed) && !closed && market.status === 0 && !position;
   const displayedCandles = priceSeries?.candles.filter(candle => candle.time >= Date.now() - chartRanges[range].seconds * 1000) || [];
 
   // Match the contract's proportional settlement formula, including this stake and integer floor rounding.
